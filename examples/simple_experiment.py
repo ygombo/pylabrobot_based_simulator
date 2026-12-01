@@ -319,7 +319,10 @@ async def main(
   full_commands: bool = False,
   save: bool = True,
   run_name: str = "simple_experiment",
+  run_log: Optional[Dict[str, Any]] = None,
 ) -> Results:
+  """Run the experiment. If `run_log` is a dict, it receives the scheduler and protocol recorder
+  of the run (used to compare the live schedule with labsim.planning)."""
   cfg = config or ExperimentConfig()
   cfg.validate()
   set_tip_tracking(True)
@@ -401,6 +404,8 @@ async def main(
       print(f"\nFull report saved to {saved}")
     print(f"\n===== RESULTS ({cfg.backends} backends) =====")
     report(cfg, results)
+  if run_log is not None:
+    run_log.update(scheduler=scheduler, protocol=protocol)
   return results
 
 
@@ -410,8 +415,12 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     epilog="Flags override values from --config. Unset flags keep the config/default value.",
   )
   parser.add_argument("--config", type=pathlib.Path, help="JSON file with ExperimentConfig fields")
+  parser.add_argument("--experiment", type=pathlib.Path,
+                      help="Experiment IR JSON (template absorbance_standard_curve) to run")
   parser.add_argument("--print-config", action="store_true",
                       help="print the resulting parameters as JSON and exit")
+  parser.add_argument("--export-ir", type=pathlib.Path, metavar="PATH",
+                      help="write the experiment as Experiment IR JSON and exit")
   parser.add_argument("--full", action="store_true", help="print firmware commands untruncated")
   p = parser.add_argument_group("experiment parameters")
   p.add_argument("--title")
@@ -433,10 +442,36 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
 
 def config_from_args(args: argparse.Namespace) -> ExperimentConfig:
-  cfg = ExperimentConfig.load(args.config) if args.config else ExperimentConfig()
+  if getattr(args, "experiment", None):
+    cfg = config_from_experiment(load_experiment(args.experiment))
+  else:
+    cfg = ExperimentConfig.load(args.config) if args.config else ExperimentConfig()
   fields = {f.name for f in dataclasses.fields(ExperimentConfig)}
   overrides = {k: v for k, v in vars(args).items() if k in fields and v is not None}
   return dataclasses.replace(cfg, **overrides)
+
+
+# Experiment IR bridge (labsim.ir). The IR is the platform's description of an experiment; this
+# example is one way to run IR built from the absorbance_standard_curve template.
+
+def load_experiment(path: pathlib.Path) -> Any:
+  from labsim.ir import Experiment
+  data = json.loads(pathlib.Path(path).read_text())
+  return Experiment.model_validate(data.get("experiment", data))  # bare IR or an export package
+
+
+def config_from_experiment(experiment: Any) -> ExperimentConfig:
+  from labsim.ir.templates.absorbance import config_values
+  return ExperimentConfig.from_dict(config_values(experiment))
+
+
+def experiment_from_config(cfg: ExperimentConfig, experiment_id: str = "exp_simple_experiment") -> Any:
+  from labsim.ir.templates import PROTOCOL_TEMPLATES
+  from labsim.ir.templates.absorbance import values_from_config
+  values = values_from_config(dataclasses.asdict(cfg))
+  return PROTOCOL_TEMPLATES["absorbance_standard_curve"].instantiate(
+    experiment_id, cfg.display_title(), values,
+  )
 
 
 if __name__ == "__main__":
@@ -448,6 +483,10 @@ if __name__ == "__main__":
     raise SystemExit(str(e))
   if args.print_config:
     print(cfg.to_json())
+  elif args.export_ir:
+    args.export_ir.write_text(experiment_from_config(cfg).model_dump_json(indent=2) + "\n")
+    print(f"wrote {args.export_ir}")
   else:
-    name = args.config.stem if args.config else "simple_experiment"
+    source = args.experiment or args.config
+    name = source.stem if source else "simple_experiment"
     asyncio.run(main(cfg, full_commands=args.full, run_name=name))

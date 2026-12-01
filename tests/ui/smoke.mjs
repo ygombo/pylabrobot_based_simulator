@@ -640,6 +640,57 @@ await settle(400);
 check('clicking an as-run bar selects that operation', (await P(() => window.labsim.experiments.selectedOp)) === 'p2_read');
 await page.screenshot({ path: `${OUT}/17-visual-gantt.png` });
 
+// ---- Milestone 8: recording ----
+// A live run shows that it is being recorded.
+await page.evaluate(() => {
+  const sel = [...document.querySelectorAll('#simulation .sim-controls select')][1];
+  sel.value = '1'; sel.dispatchEvent(new Event('change'));
+});
+await page.evaluate(() => [...document.querySelectorAll('#simulation button')].find((b) => /Start|Run again/.test(b.textContent))?.click());
+await page.waitForFunction(() => window.labsim.player.latest.status === 'running', { timeout: 30000 });
+await settle(500);
+check('a running session shows it is recording', (await page.$eval('.sim-hud', (e) => e.textContent)).includes('Recording')
+  && !!(await page.$('#simulation .sim-status .rec')));
+await page.evaluate(() => [...document.querySelectorAll('#simulation button')].find((b) => b.textContent === 'Stop')?.click());
+await page.waitForFunction(() => !window.labsim.player.live && window.labsim.player.run?.status === 'stopped', { timeout: 15000 });
+await settle(500);
+check('finished run links to its recording', (await page.$eval('#simulation .sim-status', (e) => e.textContent)).includes('export .labrec'));
+
+// The library lists every session; rename, verify, open.
+await page.click('#open-recordings');
+await page.waitForSelector('#recordings-dialog[open] table.recordings');
+const recs = await P(() => window.labsim.library.items.map((r) => ({ id: r.recording_id, status: r.status, sealed: r.sealed, events: r.events })));
+check('library lists every recorded session, sealed', recs.length >= 3 && recs.every((r) => r.sealed) && recs.some((r) => r.status === 'stopped'), JSON.stringify(recs));
+const target = recs.find((r) => r.status === 'completed');
+await page.evaluate((id) => {
+  const input = document.querySelector(`#recordings-dialog tr[data-recording="${id}"] .rec-name`);
+  input.value = 'Calibration run A'; input.dispatchEvent(new Event('change'));
+}, target.id);
+await settle(800);
+check('renaming works without touching the recording', (await P(() => window.labsim.library.items.find((r) => r.name === 'Calibration run A')?.recording_id)) === target.id);
+await page.evaluate((id) => [...document.querySelectorAll(`#recordings-dialog tr[data-recording="${id}"] button`)].find((b) => b.textContent === 'Verify')?.click(), target.id);
+await settle(1000);
+check('integrity verification passes', (await page.$eval('#recordings-dialog', (d) => d.textContent)).includes('Integrity verified'));
+await page.screenshot({ path: `${OUT}/18-library.png` });
+await page.evaluate((id) => [...document.querySelectorAll(`#recordings-dialog tr[data-recording="${id}"] button`)].find((b) => b.textContent === 'Open')?.click(), target.id);
+await page.waitForFunction((id) => window.labsim.player.run?.recording_id === id, { timeout: 15000 }, target.id);
+await settle(600);
+const opened = await P(() => ({ events: window.labsim.player.events.length, end: window.labsim.player.end, dialog: document.querySelector('#recordings-dialog').open,
+  tab: !document.querySelector('#simulation').hidden }));
+check('opening a recording plays it back in the simulation view', opened.events === target.events && opened.end > 0 && !opened.dialog && opened.tab, JSON.stringify(opened));
+
+// Export, delete, import: the recording comes back, with its name.
+const stoppedRec = recs.find((r) => r.status === 'stopped');
+const roundTrip = await P(async (id) => {
+  const bytes = await (await fetch(`/api/recordings/${id}/download`)).arrayBuffer();
+  await fetch(`/api/recordings/${id}`, { method: 'DELETE' });
+  const afterDelete = (await (await fetch('/api/recordings')).json()).length;
+  const imported = await (await fetch('/api/recordings/import', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes })).json();
+  const afterImport = (await (await fetch('/api/recordings')).json()).length;
+  return { size: bytes.byteLength, afterDelete, afterImport, id: imported.recording_id };
+}, stoppedRec.id);
+check("export, delete and import round-trip", roundTrip.id === stoppedRec.id && roundTrip.afterImport === roundTrip.afterDelete + 1 && roundTrip.size > 1000, JSON.stringify(roundTrip));
+
 check('no browser errors', errors.length === 0, errors.join(' | '));
 await browser.close();
 const failed = results.filter((r) => !r.ok).length;

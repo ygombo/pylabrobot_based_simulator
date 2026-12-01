@@ -15,7 +15,7 @@ import asyncio
 import contextlib
 import itertools
 from asyncio.tasks import sleep as _real_sleep  # the original, unaffected by patching
-from typing import Any, Dict, Iterator
+from typing import Any, Callable, Dict, Iterator, Optional
 from unittest import mock
 
 # A sleeper must see itself as the earliest waker this many times in a row before time moves.
@@ -30,6 +30,11 @@ class VirtualClock:
     self._now = start
     self._sleepers: Dict[int, float] = {}
     self._tokens = itertools.count()
+    # Called as pacer(now, next) just before simulated time advances, from inside the event
+    # loop. It may block (to pace a run against wall time, or while paused) or raise to stop
+    # the run. None: time advances as fast as possible.
+    self.pacer: Optional[Callable[[float, float], None]] = None
+    self.settle_passes = _SETTLE_PASSES
 
   def now(self) -> float:
     return self._now
@@ -44,9 +49,11 @@ class VirtualClock:
     self._sleepers[token] = wake
     try:
       passes = 0
-      while passes < _SETTLE_PASSES:
+      while passes < self.settle_passes:
         await _real_sleep(0)
         passes = passes + 1 if wake <= min(self._sleepers.values()) else 0
+      if wake > self._now and self.pacer is not None:
+        self.pacer(self._now, wake)
       self._now = max(self._now, wake)
     finally:
       del self._sleepers[token]

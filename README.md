@@ -18,6 +18,79 @@ What the simulators add over PyLabRobot's built-in "chatterbox" backends:
 
 PyLabRobot is pinned to `1.0.0b1`, where these front ends live under `pylabrobot.legacy.*`.
 
+The project is growing into a lab automation digital twin. See [DEVELOPMENT.md](DEVELOPMENT.md)
+for the architecture, roadmap and status.
+
+## Lab workspace (web app)
+
+```bash
+.venv/bin/labsim-app            # then open http://127.0.0.1:8000 (layouts are stored in ./data)
+```
+
+An interactive 3D layout editor for the lab:
+
+- Drag instruments from the library onto the floor or a bench top, or click one to place it in
+  free space.
+- Move and rotate instruments with the gizmo; moves snap to the grid and rotations to 15°.
+- Edit position, dimensions, colour and state in the properties panel.
+- Shift-click two instruments to measure the clearance between them.
+- Every edit is checked on the server for collisions, out-of-bounds placement, missing access
+  clearance and unsupported (floating) instruments. Problems are highlighted and listed in the
+  issues panel.
+- Layouts are saved with revision checks, and can be exported or imported as JSON (custom
+  instrument definitions travel with them).
+
+The **Experiment** tab works with experiments in the Experiment IR (`labsim.ir`):
+- Create one from a protocol template: the absorbance standard curve from `simple_experiment`,
+  or a fluorescence assay with a 24 h incubation.
+- Bind it to a lab. Instruments are assigned by capability, each choice is explained, and you can
+  override it.
+- Edit parameters. Each value shows where it came from (user, assumption, estimate, AI), and
+  every change is previewed as a diff and saved as a new, immutable version.
+- Validation covers missing parameters (nothing critical is assumed), liquid volumes, tips,
+  instrument capabilities and operating limits. The Operations tab lists every step with its
+  instrument and estimated duration.
+- The **Workflow** tab shows the dependency graph: lanes per plate, the critical path, and the
+  lower bound on total time with the busiest instrument. The workflow engine (`labsim.workflow`)
+  catches order problems: races between operations that don't wait for each other, a plate not
+  on the instrument that needs it, liquid drawn before it was added, and instrument capacity.
+  Operations can be added and edited there, with the same diff preview.
+- The **Schedule** tab plans the experiment on the lab's instruments (`labsim.planning`):
+  - It compares four objectives (shortest, first come first served, least waiting, balanced
+    over a pool of instruments) against a lower bound.
+  - It shows a Gantt chart with instrument lanes, plate holds and waiting periods, and explains
+    why each step starts when it does.
+  - The chosen schedule can be stored in the experiment as a new version. It is shown as out of
+    date once the experiment changes.
+- The **Assistant** tab (`labsim.ai`, Claude) turns plain-language requests into proposals:
+  - It can create an experiment from a description, change one ("incubate for 10 minutes"), or
+    answer questions from the planner's numbers.
+  - It asks for critical values instead of inventing them. A value counts as yours only when
+    your own words are quoted; everything else is shown as an AI recommendation.
+  - Nothing changes until you accept a proposal. It needs `ANTHROPIC_API_KEY` or
+    `ant auth login`; without credentials it is off and everything else works.
+- The **Simulation** tab runs the experiment in the simulator (`labsim.engine`), generically from
+  the IR:
+  - Simulated PyLabRobot instruments where they exist (STAR firmware, heater-shaker, plate
+    reader); virtual instruments otherwise.
+  - Speeds from 1× to as fast as possible, with pause, step and stop, and a live event stream.
+  - Simulated measurements, which can be saved into the experiment, always marked simulated.
+  - The 3D workspace follows the run: plates as objects on their instruments, moving between
+    them, and busy instruments pulsing with their current step.
+  - A time slider and playback for finished runs, an as-run Gantt, and live step status in the
+    workflow graph and operations table. Everything comes from the run's events.
+- Every session is **recorded** (`labsim.recording`) into a sealed, read-only `.labrec` archive:
+  - It holds the experiment version, lab layout, definitions, workflow, plan, every event and
+    state snapshots, with checksums.
+  - The **Recordings** library can search, rename, verify, export, import and open
+    recordings for playback.
+  - `python -m labsim.recording info|verify|state|events FILE` reads one without the app.
+- `examples/simple_experiment.py --export-ir FILE` / `--experiment FILE` converts between its
+  config and the IR, and runs IR files on the simulator.
+
+The same logic is available without the UI in `labsim.twin` (models, geometry, validation,
+placement, store) and over HTTP (see `/docs` while the app runs).
+
 ## Setup
 
 ```bash
@@ -35,6 +108,22 @@ utilization and throughput, then the execution log of every task down to the low
 (Hamilton STAR firmware, or driver commands for the other instruments). The full report is saved
 to `runs/` (`--full` prints firmware commands untruncated). With `--backends plr` it uses only
 PyLabRobot's built-in simulators.
+
+Every experimental parameter is a field of `ExperimentConfig`: plates, dye volumes (one per
+column), well volume, dye stock concentration and absorptivity, wavelength, incubation temperature,
+shaking speed and time, pre-heat, noise seed. Set them in a JSON file, with flags, or both (flags
+override the file):
+
+```bash
+python examples/simple_experiment.py --print-config > my_run.json    # defaults as JSON; edit it
+python examples/simple_experiment.py --config my_run.json --plates 3
+python examples/simple_experiment.py --dye-volumes 0,10,20,40 --temperature 30 --minutes 15
+python examples/simple_experiment.py --help                         # all parameters
+```
+
+`examples/configs/six_point_curve.json` is an example. The parameters are checked before the run
+starts (plate count, well capacity, reagent volume, heater-shaker temperature and speed limits,
+misspelled keys), and every report begins with the parameters it ran with.
 
 To schedule your own workflow, use `labsim.scheduler.Scheduler`: one `Task` per unit of work,
 naming the instruments it `uses` (busy during the task), `acquire`s (a plate now sits on it) and
@@ -74,8 +163,16 @@ two plates, a heater-shaker and a plate reader.
 | `src/labsim/protocol.py` | `ProtocolRecorder`: prints a run as a protocol, down to firmware commands |
 | `src/labsim/scheduler.py` | `Scheduler`: jobs and tasks dispatched on shared instruments; schedule, Gantt, utilization |
 | `src/labsim/workcell.py` | Reference deck layout |
+| `src/labsim/twin/` | Digital twin: instrument library, lab layouts, geometry, validation, store |
+| `src/labsim/ir/` | Experiment IR: schema, validation, protocol templates, changes, versioned store |
+| `src/labsim/workflow/` | Workflow engine: dependency graph, ordered checks, instrument occupancy, bounds |
+| `src/labsim/planning/` | Scheduling: deterministic planner, objectives, explanations, schedule verification |
+| `src/labsim/ai/` | Experiment assistant: Claude structured-output proposals, provenance checks, audit trail |
+| `src/labsim/engine/` | Simulation engine: IR execution on simulated PyLabRobot instruments, events, run processes |
+| `src/labsim/recording/` | Recording: .labrec format, writer, reader (seek, verify), library store, CLI |
+| `src/labsim/app/` | FastAPI server and the browser workspace (`static/`, Three.js copied into the repo) |
 | `examples/` | End-to-end protocols |
-| `tests/` | Unit tests and an example run |
+| `tests/` | Unit and API tests, an example run; `tests/ui/` is a headless-browser smoke test |
 
 ## Instrument models
 

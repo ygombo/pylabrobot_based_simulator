@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>labsim workspace</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/static/vendor/three/three.module.js",
+        "three/addons/": "/static/vendor/three/addons/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">◇</span> labsim <span class="muted">workspace</span></div>
+    <div class="group">
+      <button id="toggle-left" class="icon-btn" title="Show or hide the library">☰</button>
+      <select id="lab-select" title="Open a lab"></select>
+      <button id="new-lab" class="btn" title="Create a lab">New</button>
+      <button id="save" class="btn primary" title="Save (Ctrl+S)">Save</button>
+      <button id="import" class="btn" title="Import a layout file">Import</button>
+      <button id="export" class="btn" title="Download the saved layout">Export</button>
+      <button id="delete-lab" class="btn subtle" title="Delete this lab">Delete lab</button>
+      <button id="open-recordings" class="btn" title="Recorded simulation sessions (.labrec)">Recordings</button>
+      <input id="import-file" type="file" accept=".json,application/json" hidden>
+    </div>
+    <div class="group">
+      <button id="undo" class="icon-btn" title="Undo (Ctrl+Z)">↶</button>
+      <button id="redo" class="icon-btn" title="Redo (Ctrl+Y)">↷</button>
+      <span class="sep"></span>
+      <button id="mode-translate" class="btn tool active" title="Move (W)">Move</button>
+      <button id="mode-rotate" class="btn tool" title="Rotate about Z (E)">Rotate</button>
+      <label class="toggle" title="Snap moves to the workspace grid and rotations to 15°"><input id="snap" type="checkbox" checked> Snap</label>
+      <label class="toggle"><input id="labels" type="checkbox" checked> Labels</label>
+      <span class="sep"></span>
+      <button id="view-iso" class="btn" title="3D view of the whole lab">3D</button>
+      <button id="view-top" class="btn" title="Plan view from above">Top</button>
+      <button id="toggle-bottom" class="icon-btn" title="Show or hide the issues panel">▁</button>
+      <button id="toggle-right" class="icon-btn" title="Show or hide properties">◨</button>
+    </div>
+  </header>
+
+  <aside id="library" class="panel left"></aside>
+  <main id="viewport" class="viewport">
+    <div class="view-help">Left-drag: orbit · Right-drag: pan · Wheel: zoom · Click: select · Shift-click: measure · Double-click: focus</div>
+    <div id="cursor" class="cursor"></div>
+  </main>
+  <aside class="panel right tabbed">
+    <nav class="tabs" data-group="right">
+      <button class="tab active" data-tab="properties">Lab</button>
+      <button class="tab" data-tab="experiment">Experiment</button>
+      <button class="tab" data-tab="assistant">Assistant</button>
+    </nav>
+    <div id="properties" class="tab-body" data-pane="properties"></div>
+    <div id="experiment" class="tab-body" data-pane="experiment" hidden></div>
+    <div id="assistant" class="tab-body ai-pane" data-pane="assistant" hidden></div>
+  </aside>
+  <section class="panel bottom tabbed">
+    <div id="bottom-resizer" class="resizer" title="Drag to resize"></div>
+    <nav class="tabs" data-group="bottom">
+      <button class="tab active" data-tab="issues">Layout issues</button>
+      <button class="tab" data-tab="operations">Operations</button>
+      <button class="tab" data-tab="workflow">Workflow</button>
+      <button class="tab" data-tab="schedule">Schedule</button>
+      <button class="tab" data-tab="simulation">Simulation</button>
+    </nav>
+    <div id="issues" class="tab-body" data-pane="issues"></div>
+    <div id="operations" class="tab-body" data-pane="operations" hidden></div>
+    <div id="workflow" class="tab-body" data-pane="workflow" hidden></div>
+    <div id="schedule" class="tab-body" data-pane="schedule" hidden></div>
+    <div id="simulation" class="tab-body" data-pane="simulation" hidden></div>
+  </section>
+  <div id="toasts"></div>
+  <input id="experiment-import-file" type="file" accept=".json,application/json" hidden>
+
+  <dialog id="experiment-dialog">
+    <form method="dialog">
+      <h2>New experiment</h2>
+      <label class="field"><span>Name</span><input name="name" required maxlength="200" value="New experiment"></label>
+      <label class="field"><span>Protocol</span><select name="template"></select></label>
+      <p class="hint template-description"></p>
+      <label class="field checkbox"><input type="checkbox" name="bind" checked><span>Run in the open lab (<span class="lab-name"></span>) and assign instruments</span></label>
+      <p class="hint">Parameters start at the template's defaults; values the template had to assume are flagged. Edit them in the Experiment tab.</p>
+      <div class="button-row">
+        <button class="btn" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" value="create">Create</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="operation-dialog">
+    <form method="dialog">
+      <h2>Add operation</h2>
+      <div class="field-row two">
+        <label class="field"><span>Id</span><input name="op_id" required pattern="[a-z0-9][a-z0-9_\-]{0,63}"></label>
+        <label class="field"><span>Type</span><select name="type"></select></label>
+      </div>
+      <p class="hint type-description"></p>
+      <label class="field"><span>Description</span><input name="description" type="text" maxlength="500"></label>
+      <div class="field-row">
+        <label class="field"><span>Instrument</span><select name="instrument"></select></label>
+        <label class="field"><span>Group</span><input name="group" type="text" placeholder="e.g. P1"></label>
+        <label class="field"><span>Duration (s)</span><input name="duration" type="number" min="0" step="any"></label>
+      </div>
+      <label class="field stacked"><span>Depends on (Ctrl-click to pick several)</span><select name="dependencies" multiple size="6"></select></label>
+      <label class="field stacked"><span>Parameters (JSON; an example for the type is filled in)</span><textarea name="parameters" rows="8" class="code" spellcheck="false"></textarea></label>
+      <p class="error-text"></p>
+      <div class="button-row">
+        <button class="btn" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" value="create">Review…</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="recordings-dialog" class="wide">
+    <div class="rec-head"><h2>Recordings</h2><form method="dialog"><button class="btn">Close</button></form></div>
+    <p class="hint">Every simulation session is recorded as it runs and sealed into a read-only .labrec when it ends: the experiment version, lab layout, instrument definitions, workflow, plan, every event and periodic state snapshots. Names and descriptions can change; recordings cannot.</p>
+    <div class="rec-body"></div>
+  </dialog>
+
+  <dialog id="diff-dialog">
+    <form method="dialog">
+      <h2>Review change</h2>
+      <div class="diff-body"></div>
+      <div class="button-row">
+        <button class="btn" value="cancel">Cancel</button>
+        <button class="btn primary" value="apply">Apply as new version</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="new-lab-dialog">
+    <form id="new-lab-form" method="dialog">
+      <h2>New lab</h2>
+      <label class="field"><span>Name</span><input name="name" required maxlength="120" value="New lab"></label>
+      <label class="field"><span>Start from</span><select name="template"></select></label>
+      <div class="button-row">
+        <button class="btn" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" value="create">Create</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="definition-dialog">
+    <form id="definition-form" method="dialog">
+      <h2>New instrument definition</h2>
+      <p class="hint">A definition describes a kind of equipment. Place it as many times as you like; each placement can override size and colour.</p>
+      <label class="field"><span>Name</span><input name="name" required maxlength="120" placeholder="e.g. Acoustic dispenser"></label>
+      <label class="field"><span>Id</span><input name="def_id" pattern="[a-z0-9][a-z0-9_\-]{0,63}" placeholder="derived from the name"></label>
+      <label class="field"><span>Category</span><select name="category"></select></label>
+      <div class="field-row">
+        <label class="field"><span>Width</span><input name="width" type="number" min="1" step="1" value="500" required></label>
+        <label class="field"><span>Depth</span><input name="depth" type="number" min="1" step="1" value="500" required></label>
+        <label class="field"><span>Height</span><input name="height" type="number" min="1" step="1" value="500" required></label>
+      </div>
+      <div class="field-row">
+        <label class="field"><span>Colour</span><input name="color" type="color" value="#9ca3af"></label>
+        <label class="field"><span>Values are</span>
+          <select name="data_source">
+            <option value="estimate">estimates</option>
+            <option value="vendor_datasheet">from a datasheet</option>
+            <option value="measured">measured</option>
+          </select>
+        </label>
+      </div>
+      <label class="field"><span>Capabilities</span><input name="capabilities" placeholder="comma separated, e.g. acoustic_dispense, nanoliter"></label>
+      <fieldset class="field"><legend>Supported operations</legend><div class="operations"></div></fieldset>
+      <label class="field"><span>Description</span><textarea name="description" rows="2"></textarea></label>
+      <p id="definition-error" class="error-text"></p>
+      <div class="button-row">
+        <button class="btn" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" value="create">Add to library</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

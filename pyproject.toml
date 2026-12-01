@@ -5,19 +5,31 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "labsim"
 version = "0.1.0"
-description = "Simulated lab instruments for PyLabRobot: deterministic virtual time, a chemistry model, and timing."
+description = "Lab automation digital twin and simulator built on PyLabRobot."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
   # Pinned: the PyLabRobot API is changing quickly between 0.2.x and 1.0.
   "pylabrobot==1.0.0b1",
+  # Digital twin schemas and the web app.
+  "pydantic>=2.7,<3",
+  "fastapi>=0.110",
+  "uvicorn>=0.29",
+  # Experiment assistant (optional at runtime: disabled without Anthropic credentials).
+  "anthropic>=2.0",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+labsim-app = "labsim.app.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"labsim.app" = ["static/*", "static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

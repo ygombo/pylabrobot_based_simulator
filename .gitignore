@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 validation.json
 runs/
+data/
+node_modules/
