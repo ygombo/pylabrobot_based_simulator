@@ -20,6 +20,7 @@ const PORT = 8790 + Math.floor(Math.random() * 100);
 const URL = `http://127.0.0.1:${PORT}/`;
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'labsim-ui-'));
 const OUT = process.env.OUT || DATA;
+fs.mkdirSync(OUT, { recursive: true });
 // The app with a scripted assistant backend, so the assistant flow runs without API calls.
 const server = spawn(PYTHON, [path.join(here, 'fake_ai_server.py'), String(PORT), DATA], { stdio: 'inherit' });
 process.on('exit', () => server.kill());
@@ -988,6 +989,160 @@ await waitFor((id) => document.querySelector(`#whatif tr[data-scenario="${id}"]`
 await P((id) => [...document.querySelectorAll(`#whatif tr[data-scenario="${id}"] button`)].find((b) => b.textContent === 'Delete').click(), kept.id);
 await waitFor(() => window.labsim.whatIf.comparison.scenarios.length === 1);
 check('deleting a scenario keeps its recordings', (await P(async () => (await (await fetch('/api/recordings')).json()).some((r) => r.scenario_name === 'Another Heater-shaker'))));
+
+// Failure simulation (M11): inject failures into a run, see them live, in the results, in playback
+// (timeline and 3D) and in what-if scenarios.
+await page.click('.tabs[data-group="bottom"] .tab[data-tab="simulation"]');
+await settle(300);
+await P(() => {
+  const sim = window.labsim.simulation;
+  sim.reset(); sim.render();
+  const selects = [...document.querySelectorAll('#simulation .sim-controls select')];
+  selects[0].value = 'makespan'; selects[0].dispatchEvent(new Event('change'));
+  selects[1].value = ''; selects[1].dispatchEvent(new Event('change'));  // as fast as possible
+  document.querySelector('#simulation .sim-failures-btn').click();
+});
+await waitFor(() => document.querySelector('#simulation .sim-failures .fe'));
+await P(() => {
+  const add = document.querySelector('#simulation .fe-add');
+  add.value = 'instrument'; add.dispatchEvent(new Event('change'));
+  const row = document.querySelector('#simulation .fe-row[data-kind="instrument"]');
+  const set = (name, value) => { const el = row.querySelector(`[name="${name}"]`); el.value = value; el.dispatchEvent(new Event('input')); el.dispatchEvent(new Event('change')); };
+  set('instance', 'heater_shaker'); set('at_s', '11:40'); set('duration_s', '10:00'); set('reason', 'lost power');
+  const retries = document.querySelector('#simulation .fe [name="retries"]');
+  retries.value = '1'; retries.dispatchEvent(new Event('input'));
+});
+const failBtn = await P(() => document.querySelector('#simulation .sim-failures-btn').textContent);
+// An unreadable time is refused before anything runs.
+const runsBefore = await P(async () => (await (await fetch('/api/runs')).json()).length);
+await P(() => { const el = document.querySelector('#simulation .fe-row [name="at_s"]'); el.value = 'soon'; });
+await P(() => [...document.querySelectorAll('#simulation button')].find((b) => b.textContent === 'Start').click());
+await settle(500);
+const refusedTime = await P(async () => ({ toast: [...document.querySelectorAll('#toasts .toast.error')].map((t) => t.textContent).join(' | '),
+  runs: (await (await fetch('/api/runs')).json()).length }));
+check('the failure editor refuses an unreadable time', refusedTime.toast.includes('Not a time') && refusedTime.runs === runsBefore, JSON.stringify(refusedTime));
+await P(() => { const el = document.querySelector('#simulation .fe-row [name="at_s"]'); el.value = '11:40'; });
+await P(() => [...document.querySelectorAll('#simulation button')].find((b) => b.textContent === 'Start').click());
+await page.waitForFunction(() => window.labsim.simulation.run?.status && window.labsim.simulation.run.status !== 'running' && window.labsim.player.latest.status === 'completed', { timeout: 90000 });
+await settle(500);
+const failRun = await P(() => {
+  const sim = window.labsim.simulation;
+  return { injected: sim.run.injected, attempts: sim.run.result.attempts, text: document.querySelector('#simulation').textContent,
+    save: [...document.querySelectorAll('#simulation button')].some((b) => b.textContent === 'Save results to experiment'),
+    down: document.querySelectorAll('#simulation .sim-gantt rect.down').length, retried: document.querySelectorAll('#simulation .sim-gantt .gantt-bar.retried').length,
+    badge: document.querySelector('#simulation .sim-run.current .badge.warn')?.textContent || '' };
+});
+check('a run with an injected failure recovers and says so', failBtn.includes('Failures (1)') && failRun.injected?.[0]?.includes('Heater-shaker down at 11:40')
+  && failRun.attempts?.p1_incubate === 2 && failRun.text.includes('⚡ Injected') && failRun.text.includes('Recovery:') && failRun.text.includes('DOWN'),
+  JSON.stringify({ ...failRun, text: failRun.text.slice(0, 160) }));
+check('the as-run Gantt shows the downtime and the failed attempt; the run is not saveable', failRun.down === 1 && failRun.retried >= 1 && !failRun.save
+  && failRun.badge.includes('⚡') && failRun.text.includes('not saved into the experiment'), JSON.stringify({ down: failRun.down, retried: failRun.retried, save: failRun.save, badge: failRun.badge }));
+check('no stray text with failures', !/\bfalse\b|\bnull\b|undefined|NaN/.test(failRun.text), failRun.text.slice(0, 200));
+await page.screenshot({ path: `${OUT}/23-failures-run.png` });
+
+// Playback of the failing run: downtime band, failed attempt, markers, and the instrument down in 3D.
+await P(() => [...document.querySelectorAll('#simulation .rec-links button')].find((b) => b.textContent === 'play back').click());
+await waitFor(() => window.labsim.simulation.playback && document.querySelector('.pb-svg'));
+await P(() => { window.labsim.player.pause(); window.labsim.player.setTime(1000); });
+await waitFor(() => document.querySelector('#simulation .sim-inst.down'), 10000);
+await settle(400);
+const pbFail = await P(() => ({
+  down: document.querySelectorAll('.pb-svg .pb-down').length, retried: document.querySelectorAll('.pb-svg .pb-bar.retried').length,
+  markers: [...document.querySelectorAll('.pb-svg .pb-marker')].map((m) => m.getAttribute('class')).join(' '),
+  label: document.querySelector('.instrument-label.sim-down')?.textContent || '',
+  edge: window.labsim.viewport.objects.get('heater_shaker')?.edges.material.color.getHex(),
+  header: document.querySelector('.pb-header')?.textContent || '',
+  inst: document.querySelector('#simulation .sim-inst.down')?.textContent || '',
+}));
+check('playback shows the downtime, the failed attempt and the failure events', pbFail.down === 1 && pbFail.retried >= 2
+  && pbFail.markers.includes('instrument-failed') && pbFail.markers.includes('recovery') && pbFail.header.includes('1 injected'), JSON.stringify({ ...pbFail, markers: pbFail.markers.slice(0, 80) }));
+check('while it is down the instrument is red in 3D and marked down', pbFail.label.includes('down (lost power)') && pbFail.edge === 0xff4d4f && pbFail.inst.includes('DOWN: lost power'),
+  JSON.stringify({ label: pbFail.label, edge: pbFail.edge, inst: pbFail.inst }));
+await page.screenshot({ path: `${OUT}/24-failures-playback.png` });
+await P(() => [...document.querySelectorAll('.pb-banner button')].find((b) => b.textContent === 'Exit playback').click());
+await settle(300);
+
+// What-if: risks of the bottleneck, simulated, with their cost against the baseline run.
+await page.click('.tabs[data-group="bottom"] .tab[data-tab="whatif"]');
+await waitFor(() => window.labsim.whatIf.comparison && document.querySelector('#whatif table.wi'));
+await P(() => [...document.querySelectorAll('#whatif .wi-head button')].find((b) => b.textContent === 'Suggest improvements').click());
+await waitFor(() => document.querySelector('#whatif .wi-sg.risk'));
+const risks = await P(() => [...document.querySelectorAll('#whatif .wi-sg.risk')].map((e) => e.querySelector('.wi-sg-name').textContent));
+check('suggestions include risks of the bottleneck to test', risks.length === 2 && risks[1].includes('with recovery')
+  && (await P(() => document.querySelector('#whatif .wi-suggest').textContent.includes('Risks to test'))), JSON.stringify(risks));
+await P(() => [...document.querySelectorAll('#whatif .wi-sg.risk')][1].querySelector('button').click());
+await waitFor(() => window.labsim.whatIf.comparison.scenarios.some((s) => s.failures.length));
+const risk = await P(() => window.labsim.whatIf.comparison.scenarios.find((s) => s.failures.length));
+await P((id) => document.querySelector(`#whatif tr[data-scenario="${id}"] .wi-actions button`).click(), risk.scenario_id);
+await waitFor((id) => !window.labsim.whatIf.pending.size && window.labsim.whatIf.comparison.scenarios.find((s) => s.scenario_id === id)?.simulated, 90000, risk.scenario_id);
+const riskSim = await P((id) => {
+  const w = window.labsim.whatIf;
+  w.selected = id; w.render();
+  const r = w.comparison.scenarios.find((s) => s.scenario_id === id);
+  return { sim: r.simulated, recommended: w.comparison.recommended, row: document.querySelector(`#whatif tr[data-scenario="${id}"]`).textContent,
+    details: document.querySelector('#whatif .wi-details').textContent };
+}, risk.scenario_id);
+check('a risk scenario is planned without its failure, simulated with it, and never recommended', riskSim.row.includes('⚡ failures')
+  && riskSim.recommended !== risk.scenario_id && riskSim.sim.injected.length === 1 && riskSim.sim.vs_baseline_s > 0
+  && riskSim.details.includes('The failures cost') && riskSim.details.includes('Failures when simulated'), JSON.stringify({ ...riskSim, details: riskSim.details.slice(0, 200) }));
+await page.screenshot({ path: `${OUT}/25-whatif-risk.png` });
+await P((id) => [...document.querySelectorAll(`#whatif tr[data-scenario="${id}"] button`)].find((b) => b.textContent === 'Edit').click(), risk.scenario_id);
+await waitFor(() => document.querySelector('#whatif .wi-editor .fe-row'));
+const failEdit = await P(() => ({
+  instance: document.querySelector('#whatif .wi-editor .fe-row [name="instance"]').value,
+  switch: document.querySelector('#whatif .wi-editor .fe [name="switch_instrument"]').checked,
+}));
+check('the scenario editor shows its failures and recovery', failEdit.instance === 'heater_shaker' && failEdit.switch, JSON.stringify(failEdit));
+await P(() => [...document.querySelectorAll('#whatif .wi-editor button')].find((b) => b.textContent === 'Cancel').click());
+const libFail = await P(async () => (await (await fetch('/api/recordings?q=failures')).json()).length);
+check('the library finds recordings with injected failures', libFail >= 2, String(libFail));
+
+// Integration and refinement (M12): the assistant proposes what-if scenarios; the editor keeps
+// what was typed; the layout fits a laptop screen.
+await P(async (id) => { await window.labsim.experiments.load(id); }, absX);
+await page.click('.tabs[data-group="right"] .tab[data-tab="assistant"]');
+await settle(300);
+await P(() => [...document.querySelectorAll('#assistant input[name=ai-scope]')][0].click());
+await settle(300);
+const scenariosBeforeAi = await P(async (id) => (await (await fetch(`/api/experiments/${id}/scenarios`)).json()).length, absX);
+await ask('What if we had a second heater-shaker?');
+const aiCard = await P(() => document.querySelector('#assistant .ai-entry:last-child')?.textContent || '');
+check('the assistant proposes a what-if scenario, planned by the app, nothing stored yet', aiCard.includes('What-if scenario: Second heater-shaker (assistant)')
+  && /Planned \d+:\d\d against \d+:\d\d/.test(aiCard) && aiCard.includes('Add to What-if')
+  && (await P(async (id) => (await (await fetch(`/api/experiments/${id}/scenarios`)).json()).length, absX)) === scenariosBeforeAi, aiCard.slice(0, 200));
+await page.screenshot({ path: `${OUT}/26-assistant-scenario.png` });
+await P(() => [...document.querySelectorAll('#assistant .ai-entry:last-child button')].find((b) => b.textContent === 'Add to What-if').click());
+await waitFor(() => !document.querySelector('#whatif').hidden && window.labsim.whatIf.comparison?.scenarios.some((s) => s.source === 'ai'));
+await settle(300);
+const aiRow = await P(() => {
+  const r = window.labsim.whatIf.comparison.scenarios.find((s) => s.source === 'ai');
+  const row = document.querySelector(`#whatif tr[data-scenario="${r.scenario_id}"]`);
+  return { text: row?.textContent || '', selected: row?.classList.contains('selected'), card: document.querySelector('#assistant .ai-entry:last-child')?.textContent || '' };
+});
+check('accepting stores it as an AI scenario and opens it in What-if', aiRow.text.includes('AI') && aiRow.selected && aiRow.card.includes('Added to What-if'), JSON.stringify(aiRow).slice(0, 200));
+
+await P(() => [...document.querySelectorAll('#whatif .wi-head button')].find((b) => b.textContent === 'New scenario').click());
+await waitFor(() => document.querySelector('#whatif .wi-editor'));
+await P(() => { const f = document.querySelector('#whatif .wi-editor'); f.elements.namedItem('name').value = 'Typed, not saved'; f.elements.namedItem('factor:reader').value = '70'; });
+await P(() => window.labsim.whatIf.render());
+await P(() => window.dispatchEvent(new Event('resize')));
+await settle(300);
+const kept2 = await P(() => { const f = document.querySelector('#whatif .wi-editor'); return [f?.elements.namedItem('name').value, f?.elements.namedItem('factor:reader').value]; });
+check('the scenario editor keeps what was typed when the panel re-renders', kept2[0] === 'Typed, not saved' && kept2[1] === '70', JSON.stringify(kept2));
+await P(() => [...document.querySelectorAll('#whatif .wi-editor button')].find((b) => b.textContent === 'Cancel').click());
+
+await page.setViewport({ width: 1366, height: 768 });
+await P(() => { document.body.style.removeProperty('--bottom'); localStorage.removeItem('labsim.bottomHeight'); });
+await settle(500);
+const fit = await P(() => {
+  const buttons = [...document.querySelectorAll('.topbar button, .topbar select, .topbar label')].filter((b) => b.offsetParent);
+  const right = Math.max(...buttons.map((b) => b.getBoundingClientRect().right));
+  return { right, width: window.innerWidth, scroll: document.querySelector('.topbar').scrollWidth <= document.querySelector('.topbar').clientWidth,
+    bottom: Math.round(document.querySelector('.panel.bottom').getBoundingClientRect().height) };
+});
+check('at 1366x768 the whole toolbar is visible and the bottom panel gets room', fit.right <= fit.width && fit.scroll && fit.bottom >= 200, JSON.stringify(fit));
+await page.screenshot({ path: `${OUT}/27-laptop.png` });
+await page.setViewport({ width: 1600, height: 950 });
 
 check('no browser errors', errors.length === 0, errors.join(' | '));
 await browser.close();

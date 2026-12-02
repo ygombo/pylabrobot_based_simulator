@@ -50,6 +50,7 @@ class OpContext:
   chosen: Dict[str, str]  # role -> instance id (from the dispatcher)
   wc: Workcell
   emit: Callable[..., None]
+  attempt: int = 1  # > 1 when retrying after a failure (labsim.failures)
 
   def instance(self, role: Optional[str]) -> Optional[str]:
     return self.chosen.get(role) if role else None
@@ -60,6 +61,28 @@ class OpContext:
   async def virtual(self, action: str, seconds: Optional[float] = None) -> None:
     duration = self.op.estimated_duration_s if seconds is None else seconds
     await self.wc.sim.operation(self.instance(self.op.instrument) or "virtual", action, duration or 0.0, op=self.op.id)
+
+
+def _tips(ctx: OpContext, rack: Any, names: List[str]) -> List[Any]:
+  """The tip spots a step uses. A retry takes fresh tips from the same rack when the planned
+  ones were used by the failed attempt."""
+  spots = [rack.get_item(name) for name in names]
+  if ctx.attempt > 1 and not all(s.tracker.has_tip for s in spots):
+    planned = _planned_tips(ctx.experiment, rack.name, ctx.op.id)  # never take tips a later step needs
+    fresh = [s for s in rack.get_all_items() if s.tracker.has_tip and s.name.rsplit("_", 1)[-1] not in planned]
+    if len(fresh) < len(spots):
+      raise ExecutionError(f"{rack.name} has {len(fresh)} spare tips; the retry needs {len(spots)}")
+    return fresh[:len(spots)]
+  return spots
+
+
+def _planned_tips(experiment: Experiment, rack: str, except_op: str) -> set:
+  out = set()
+  for op in experiment.operations:
+    tips = op.parameters.get("tips") if op.id != except_op else None
+    if isinstance(tips, dict) and tips.get("labware") == rack:
+      out.update(parse_wells(tips.get("wells", "")))
+  return out
 
 
 def _spread_offsets(n: int) -> List[Coordinate]:
@@ -90,7 +113,7 @@ async def transfer(ctx: OpContext) -> Dict[str, Any]:
         await lh.discard_tips()
       batch = tip_names[tips_used:tips_used + channels]
       tips_used += channels
-      await lh.pick_up_tips([rack.get_item(name) for name in batch])
+      await lh.pick_up_tips(_tips(ctx, rack, batch))
     dest_plate = ctx.wc.labware[step.destination.labware]
     dest = [dest_plate.get_well(w) for w in parse_wells(step.destination.wells)]
     vols = [step.volume_ul] * len(dest)
@@ -115,7 +138,7 @@ async def mix(ctx: OpContext) -> Dict[str, Any]:
   plate = ctx.wc.labware[p.wells.labware]
   wells = [plate.get_well(w) for w in parse_wells(p.wells.wells)]
   rack = ctx.wc.labware[p.tips.labware]
-  await lh.pick_up_tips([rack.get_item(n) for n in parse_wells(p.tips.wells)][:len(wells)])
+  await lh.pick_up_tips(_tips(ctx, rack, parse_wells(p.tips.wells)[:len(wells)]))
   for _ in range(p.cycles):
     await lh.aspirate(wells, vols=[p.volume_ul] * len(wells))
     await lh.dispense(wells, vols=[p.volume_ul] * len(wells))
@@ -233,24 +256,36 @@ async def move(ctx: OpContext) -> Dict[str, Any]:
   # Start and end of the motion are both events, so viewers can place the plate at any moment.
   ctx.emit("labware.moving", {"labware": p.labware, "from": src_iid, "to": dst_iid, "op": ctx.op.id})
   readers = [m for m in (src, dst) if m is not None and m.kind == "plate_reader"]
-  for r in readers:
-    await r.plr.open()
-  on_same_deck = (
-    mover is not None and mover.kind == "liquid_handler" and target is not None
-    and _on_deck(plate, mover) and (_on_deck(target, mover))
-  )
-  if on_same_deck:
-    await mover.plr.move_plate(plate, target)
-    how = "gripper"
-  else:
-    await ctx.virtual("move_labware")
-    if plate.parent is not None:
-      plate.unassign()
-    if target is not None:
-      target.assign_child_resource(plate)
-    how = "virtual"
-  for r in readers:
-    await r.plr.close()
+  try:
+    for r in readers:
+      await r.plr.open()
+    on_same_deck = (
+      mover is not None and mover.kind == "liquid_handler" and target is not None
+      and _on_deck(plate, mover) and (_on_deck(target, mover))
+    )
+    if on_same_deck:
+      await mover.plr.move_plate(plate, target)
+      how = "gripper"
+    else:
+      await ctx.virtual("move_labware")
+      if plate.parent is not None:
+        plate.unassign()
+      if target is not None:
+        target.assign_child_resource(plate)
+      how = "virtual"
+    for r in readers:
+      await r.plr.close()
+  except asyncio.CancelledError:
+    # Interrupted (an instrument went down): the plate was never put down at the destination,
+    # so it stays where it was (labsim.failures).
+    if mover is not None and mover.kind == "liquid_handler":
+      mover.plr._resource_pickup = None
+    if plate.parent is None:
+      holder = home_holder if src_iid == home_iid else (src.plr if src and src.kind in ("heater_shaker", "plate_reader") else None)
+      if holder is not None:
+        holder.assign_child_resource(plate)
+    ctx.emit("labware.moved", {"labware": p.labware, "from": src_iid, "to": src_iid, "op": ctx.op.id, "how": "interrupted"})
+    raise
   wc.location[p.labware] = dst_iid
   ctx.emit("labware.moved", {"labware": p.labware, "from": src_iid, "to": dst_iid, "op": ctx.op.id, "how": how})
   return {"modelled": how == "gripper", "from": src_iid, "to": dst_iid}
@@ -307,11 +342,36 @@ async def _recover(ctx: OpContext) -> None:
         head[channel].remove_tip()
 
 
+def _abandon(ctx: OpContext) -> None:
+  """After an interrupted operation (no simulated time passes: its instrument is down): the
+  tips it held are lost and nothing stays in the gripper."""
+  m = ctx.machine(ctx.op.instrument)
+  if m is None or m.kind != "liquid_handler":
+    return
+  for tracker in m.plr.head.values():
+    if tracker.has_tip:
+      tracker.remove_tip()
+  m.plr._resource_pickup = None
+
+
+def fault(machine: Machine) -> None:
+  """An instrument goes down: a heater-shaker stops shaking and its heater turns off (it coasts
+  back towards ambient, so it has to heat up again after the repair)."""
+  if machine.kind == "heater_shaker":
+    backend = machine.plr.backend
+    backend.speed = 0.0
+    backend._retarget(backend.model.ambient)
+    backend.sim.record(backend.name, "fault")
+
+
 async def execute_operation(ctx: OpContext) -> Dict[str, Any]:
   current_op.set(ctx.op.id)
   current_instance.set(ctx.instance(ctx.op.instrument))
   try:
     return await EXECUTORS.get(ctx.op.type, virtual)(ctx)
+  except asyncio.CancelledError:
+    _abandon(ctx)
+    raise
   except Exception:
     await _recover(ctx)
     raise

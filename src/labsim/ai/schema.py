@@ -36,8 +36,14 @@ class ProposedChange(_Closed):
   change_json: str = Field(description="One change object as JSON, following the change reference")
 
 
+class ProposedScenario(_Closed):
+  name: str = Field(description="Short scenario name, e.g. 'Second heater-shaker'")
+  rationale: str = Field(description="Why this scenario is worth comparing, in one or two sentences")
+  variation_json: str = Field(description="The variation as one JSON object, following the scenario reference")
+
+
 class AssistantOutput(_Closed):
-  intent: Literal["create_experiment", "modify_experiment", "answer", "clarify"]
+  intent: Literal["create_experiment", "modify_experiment", "propose_scenario", "answer", "clarify"]
   reply: str = Field(description="Your answer to the user: short, plain text, no tables")
   new_experiment: Optional[NewExperiment] = Field(description="Only for create_experiment")
   parameter_updates: List[ValueSpec] = Field(description="Protocol parameter changes (modify_experiment)")
@@ -47,3 +53,5 @@ class AssistantOutput(_Closed):
   assumptions: List[str] = Field(description="Values or facts you assumed, so the user can check them")
   suggested_objective: Optional[Literal["makespan", "fifo", "waiting", "balance"]] = Field(
     description="A scheduling objective to try, if the user asked about time or throughput; else null")
+  scenario: Optional[ProposedScenario] = Field(
+    description="Only for propose_scenario: a what-if scenario over the current experiment; else null")

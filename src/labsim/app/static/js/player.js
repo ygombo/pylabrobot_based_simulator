@@ -10,6 +10,7 @@ export function emptyState() {
   return {
     status: 'idle', t: 0, speed: null, planned: null, makespan: null, ok: null, experimentId: null, version: null,
     instruments: {}, labware: {}, moving: {}, operations: {}, measurements: [], warnings: [], events: 0,
+    recoveries: 0, resources: {}, failures: [],
   };
 }
 
@@ -27,6 +28,7 @@ export function applyEvent(s, e) {
       s.instruments = Object.fromEntries(d.instruments.map((i) => [i.id, { name: i.name, kind: i.kind, state: 'idle', op: null, commands: 0 }]));
       s.labware = { ...d.labware };
       s.operations = Object.fromEntries(d.operations.map((o) => [o, { status: 'pending' }]));
+      s.failures = d.failures || [];
       break;
     case 'run.paused': s.status = 'paused'; break;
     case 'run.resumed': s.status = 'running'; break;
@@ -34,7 +36,24 @@ export function applyEvent(s, e) {
     case 'run.completed': s.status = 'completed'; s.makespan = d.makespan_s; s.ok = d.ok; break;
     case 'run.stopped': s.status = 'stopped'; s.makespan = d.makespan_s; s.ok = false; break;
     case 'run.failed': s.status = 'failed'; s.ok = false; s.warnings.push(d.error); break;
-    case 'operation.started': s.operations[d.op] = { status: 'running', start: e.t, instruments: d.instruments }; break;
+    case 'operation.started': {
+      const prev = s.operations[d.op] || {};
+      s.operations[d.op] = { status: 'running', start: e.t, instruments: d.instruments, attempt: d.attempt || 0, delay: prev.delay || 0 };
+      break;
+    }
+    case 'operation.attempt_failed': Object.assign(s.operations[d.op] ||= {}, { status: 'retrying', end: e.t, error: d.error }); break;
+    case 'operation.delayed': {
+      const o = (s.operations[d.op] ||= {});
+      o.delay = (o.delay || 0) + (d.delay_s || d.extra_s || 0);
+      if (d.phase === 'start') o.status = 'delayed';
+      break;
+    }
+    case 'instrument.failed': Object.assign(s.instruments[d.instance] ||= { name: d.instance, commands: 0 }, { state: 'down', op: null, fault: d.reason }); break;
+    case 'instrument.recovered': Object.assign(s.instruments[d.instance] ||= { name: d.instance, commands: 0 }, { state: 'idle', fault: null }); break;
+    case 'recovery': s.recoveries += 1; break;
+    case 'resource.shortage': s.resources[d.resource] = 'short'; break;
+    case 'resource.exhausted': s.resources[d.resource] = 'exhausted'; break;
+    case 'resource.replenished': s.resources[d.resource] = 'replenished'; break;
     case 'operation.completed': Object.assign(s.operations[d.op] ||= {}, { status: 'done', end: e.t }); break;
     case 'operation.failed': Object.assign(s.operations[d.op] ||= {}, { status: 'failed', end: e.t, error: d.error }); break;
     case 'operation.skipped': Object.assign(s.operations[d.op] ||= {}, { status: 'skipped', error: d.reason }); break;

@@ -44,6 +44,15 @@ Rules:
 - Questions about time, throughput, bottlenecks or schedules: answer only from the workflow
   bounds and the planner's results in the context. Do not do your own scheduling arithmetic.
   You may suggest a scheduling objective.
+- Bottlenecks: the what-if analysis in the context names the instrument the end time actually
+  waits for (from the plan's critical chain). The busiest instrument is often not it; say which
+  is which when it matters.
+- "What if ..." questions, and alternatives the user wants to compare without changing the
+  experiment (another instrument like an existing one, an instrument out of service, another
+  objective or allocation, other parameters, slower or faster roles, an instrument failure and
+  how the run recovers): use intent propose_scenario. The app plans the scenario on copies and
+  shows the user its result; the user keeps it in the What-if tab and decides whether to
+  simulate it. Never state a scenario's effect yourself before the app has planned it.
 - If the request is ambiguous or you cannot express it with the changes available, use intent
   clarify or answer and explain. Do not guess.
 - Keep reply short and plain: what you propose and why, in a few sentences.
@@ -89,7 +98,7 @@ def system_prompt() -> str:
   """Stable across requests (cacheable): no state, no timestamps."""
   objectives = "\n".join(f"- {k}: {v}" for k, v in OBJECTIVES.items())
   return (
-    f"{RULES}\nProtocol templates:\n{_templates_text()}\n\n{CHANGE_REFERENCE}\n"
+    f"{RULES}\nProtocol templates:\n{_templates_text()}\n\n{CHANGE_REFERENCE}\n{SCENARIO_REFERENCE}\n"
     f"Operation types:\n{_operations_text()}\n\nScheduling objectives:\n{objectives}\n"
   )
 
@@ -103,6 +112,55 @@ def _lab_text(lab: LabLayout, definitions: Dict[str, InstrumentDefinition]) -> s
     flags = "" if i.available else " [unavailable]"
     rows.append(f"    - {i.id}: {i.name} ({d.name}; capabilities {', '.join(d.capabilities)}){flags}")
   return f"- {lab.id}: {lab.name}\n" + "\n".join(rows)
+
+
+SCENARIO_REFERENCE = """\
+Scenario variations (scenario.variation_json), one JSON object; every field optional:
+  {"objective": "makespan" | "fifo" | "waiting" | "balance",
+   "allocation": "assigned" | "pool",                  (pool: any capable instrument may take the work)
+   "parameters": {template parameter: value},
+   "add_instruments": [{"copy_of": instrument_id}],    (copies placed in free space; pool by default)
+   "remove_instruments": [instrument_id],              (out of service; roles move to another instrument)
+   "assignments": {role_id: instrument_id},
+   "duration_factors": {role_id: factor 0.05-20},      (e.g. 0.5 = that role's steps take half as long)
+   "durations": {operation_id: seconds},
+   "failures": {"failures": [failure, ...], "recovery": {...}}}
+Failures act only when the scenario is simulated; plans never include them. A failure is one of:
+  {"kind": "instrument", "instance": instrument_id, "at_s": seconds, "duration_s": seconds | null}
+  {"kind": "operation", "operation": operation_id, "attempts": n, "after_s": seconds}
+  {"kind": "delay", "operation": operation_id, "start_s": seconds, "extra_s": seconds}
+  {"kind": "shortage", "resource": resource_id, "available": amount}
+Recovery: {"retries": n, "retry_delay_s": s, "switch_instrument": bool, "wait_for_repair": bool,
+  "replenish_after_s": s | null, "on_failure": "skip_dependents" | "abort"}
+"""
+
+
+def whatif_text(comparison: Any, runs: List[Any]) -> str:
+  """The what-if analysis of the current version: bottleneck, stored scenarios, simulations."""
+  b = comparison.baseline.bottleneck
+  chain = " -> ".join(s.operation_id for s in b.chain[:14]) + (" ..." if len(b.chain) > 14 else "")
+  lines = ["  What-if analysis (planned on copies of the experiment):",
+           f"    Bottleneck: {b.summary}", f"    Critical chain: {chain or '-'}"]
+  if comparison.scenarios:
+    lines.append("    Stored scenarios:")
+    for r in comparison.scenarios[:20]:
+      planned = f"planned {_round(r.makespan_s)} s ({r.delta_s:+.0f} s)" if r.makespan_s is not None and r.delta_s is not None else "infeasible"
+      sim = r.simulated
+      simulated = (f"; simulated {_round(sim.makespan_s)} s{f', {sim.failed} failed' if sim.failed else ''}"
+                   if sim is not None and sim.makespan_s is not None else "")
+      lines.append(f"      - {r.name} [{r.source}]: {'; '.join(r.changes) or 'no changes'}; {planned}{simulated}")
+  else:
+    lines.append("    Stored scenarios: none")
+  if runs:
+    lines.append("    Recent simulations of this version:")
+    for run in runs[-5:]:
+      result = run.result or {}
+      what = f"scenario {run.scenario_name}" if run.scenario_name else f"objective {run.objective}"
+      extra = (f", injected: {'; '.join(run.injected)}" if run.injected else "")
+      failed = result.get("failures") or {}
+      lines.append(f"      - {what}: {run.status}, {_round(result.get('makespan_s'))} s"
+                   f"{f', failed: {sorted(failed)}' if failed else ''}{extra}")
+  return "\n".join(lines)
 
 
 def _round(x: Any) -> Any:
@@ -143,7 +201,7 @@ def experiment_text(
     for p in comparison.plans:
       m = p.metrics
       lines.append(f"    - {p.objective}: total {_round(m.makespan_s)}, waiting {_round(m.total_wait_s)}, "
-                   f"bottleneck {m.bottleneck} at {m.bottleneck_utilization:.0%}{'' if p.complete else ', INCOMPLETE'}")
+                   f"busiest instrument {m.bottleneck} at {m.bottleneck_utilization:.0%}{'' if p.complete else ', INCOMPLETE'}")
     lines.append(f"    recommended: {comparison.plans[comparison.recommended].objective} ({comparison.reason})")
   if x.schedule is not None:
     lines.append(f"  Stored schedule: objective {x.schedule.objective}, total {_round(x.schedule.makespan_s)} s")

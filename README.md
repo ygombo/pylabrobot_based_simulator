@@ -18,13 +18,14 @@ What the simulators add over PyLabRobot's built-in "chatterbox" backends:
 
 PyLabRobot is pinned to `1.0.0b1`, where these front ends live under `pylabrobot.legacy.*`.
 
-The project is growing into a lab automation digital twin. See [DEVELOPMENT.md](DEVELOPMENT.md)
-for the architecture, roadmap and status.
+The project has grown into a lab automation digital twin. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+describes how it is built; [DEVELOPMENT.md](DEVELOPMENT.md) has the milestones, decisions and
+known limits.
 
 ## Lab workspace (web app)
 
 ```bash
-.venv/bin/labsim-app            # then open http://127.0.0.1:8000 (layouts are stored in ./data)
+.venv/bin/labsim app            # then open http://127.0.0.1:8000 (data is stored in ./data)
 ```
 
 An interactive 3D layout editor for the lab:
@@ -64,7 +65,9 @@ The **Experiment** tab works with experiments in the Experiment IR (`labsim.ir`)
     date once the experiment changes.
 - The **Assistant** tab (`labsim.ai`, Claude) turns plain-language requests into proposals:
   - It can create an experiment from a description, change one ("incubate for 10 minutes"), or
-    answer questions from the planner's numbers.
+    answer questions from the planner's numbers and the what-if analysis.
+  - Asked "what if ...", it proposes a what-if scenario. The app plans it on copies and shows
+    the result, and "Add to What-if" keeps it there (tagged AI). Nothing is changed or simulated.
   - It asks for critical values instead of inventing them. A value counts as yours only when
     your own words are quoted; everything else is shown as an AI recommendation.
   - Nothing changes until you accept a proposal. It needs `ANTHROPIC_API_KEY` or
@@ -113,11 +116,44 @@ The **Experiment** tab works with experiments in the Experiment IR (`labsim.ir`)
     timelines.
   - `python -m labsim.whatif compare|suggest EXPERIMENT_ID` and
     `python -m labsim.recording compare A B` do the same without the app.
+- **Failure simulation** (`labsim.failures`): runs and scenarios can carry a failure plan.
+  - **What can fail:**
+    - an instrument goes down at a time, for a while or for good, interrupting what runs on it
+    - an operation fails on its first attempts
+    - an operation starts late or runs long
+    - a liquid or tip rack holds less than the protocol needs
+    - random failure and delay rates, repeatable under a seed
+  - **Recovery policy:** retry after a delay, switch to another capable instrument, wait for the
+    repair, have an operator replenish what ran out, then skip what depends on a failure or
+    abort.
+  - Consequences follow the physics: a failed heater-shaker cools and must reheat, and a
+    shortage empties real wells and racks. Every failure and recovery decision is an event.
+  - Set failures with the **Failures** button in the Simulation tab, or in a what-if scenario.
+    The 3D view, the as-run Gantt, playback and recording comparison show downtime, failed
+    attempts and recoveries.
+  - "Suggest improvements" also proposes risks for the bottleneck. Simulated, they show what a
+    failure costs against the baseline run and what recovery saves.
+  - Runs with injected failures are recorded but never saved into the experiment.
+  - From the command line: `python -m labsim.failures example|check|run`.
 - `examples/simple_experiment.py --export-ir FILE` / `--experiment FILE` converts between its
   config and the IR, and runs IR files on the simulator.
 
 The same logic is available without the UI in `labsim.twin` (models, geometry, validation,
 placement, store) and over HTTP (see `/docs` while the app runs).
+
+## Command line
+
+```bash
+labsim experiments                      # ids, versions, status
+labsim run EXPERIMENT_ID [--save]       # plan, simulate and record a run, as the app's Start button does
+labsim run EXPERIMENT_ID --failures plan.json   # ... with injected failures (labsim failures example)
+labsim check                            # verify a data directory: files, recordings, schedules, scenarios
+labsim whatif compare|suggest EXPERIMENT_ID
+labsim recording verify|timeline|compare ...
+```
+
+Every command takes `--data-dir` (default `./data`). `python -m labsim ...` is the same. Runs
+started from the command line appear in the app, and their recordings in the library.
 
 ## Setup
 
@@ -200,7 +236,11 @@ two plates, a heater-shaker and a plate reader.
 | `src/labsim/recording/` | Recording: .labrec format, writer, reader (seek, verify), library store, CLI |
 | `src/labsim/playback/` | Playback: states at any time or event, event windows, steps, the as-run timeline |
 | `src/labsim/whatif/` | What-if analysis: scenarios on copies, bottleneck analysis, generated scenarios, scenario and recording comparison |
+| `src/labsim/failures/` | Failure simulation: failure plans (instrument, operation, delay, shortage, random), recovery policy, checks, CLI |
 | `src/labsim/app/` | FastAPI server and the browser workspace (`static/`, Three.js copied into the repo) |
+| `src/labsim/__main__.py`, `check.py` | The `labsim` command; the data-directory checker |
+| `docs/ARCHITECTURE.md` | Architecture: invariants, packages, contracts, data layout, compatibility, extension points |
+| `tests/fixtures/compat/` | Data directories written by earlier versions, for the compatibility tests |
 | `examples/` | End-to-end protocols |
 | `tests/` | Unit and API tests, an example run; `tests/ui/` is a headless-browser smoke test |
 

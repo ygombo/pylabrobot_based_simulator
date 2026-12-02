@@ -14,6 +14,16 @@ recordings and playback all rebuild state with the same `apply`. Event types:
   labware.moved        labware, from, to (instance ids or null), op
   measurement          op, labware, mode, wavelength/excitation/emission, values (rows x columns)
   warning              message
+
+Failures and recovery (labsim.failures), only in runs with a failure plan or a failure:
+  instrument.failed    instance, reason, until_s (null: for the rest of the run)
+  instrument.recovered instance
+  operation.attempt_failed  op, attempt, error (it will be tried again)
+  operation.delayed    op, phase (start: delay_s, until_s | run: extra_s), reason
+  resource.shortage    resource, name, available, normal, unit, reason (at the start)
+  resource.exhausted   resource, op, error          resource.replenished   resource, name, amount
+  recovery             op, action (retry | switch | wait | replenish | abort) and its details
+  operation.started / completed / failed carry `attempt` when it is not the first.
 """
 
 from __future__ import annotations
@@ -43,13 +53,16 @@ class OperationState(BaseModel):
   end_s: Optional[float] = None
   instruments: List[str] = Field(default_factory=list)
   error: Optional[str] = None
+  attempt: int = Field(default=0, description="Attempt number of a retry (0: the first attempt)")
+  delay_s: float = 0.0
 
 
 class InstrumentRuntime(BaseModel):
   name: str = ""
-  state: str = "idle"  # idle | busy | error
+  state: str = "idle"  # idle | busy | down
   operation: Optional[str] = None
   commands: int = 0
+  fault: Optional[str] = None
 
 
 class SimState(BaseModel):
@@ -68,6 +81,8 @@ class SimState(BaseModel):
   measurements: int = 0
   warnings: List[str] = Field(default_factory=list)
   events: int = 0
+  recoveries: int = 0
+  resources: Dict[str, str] = Field(default_factory=dict, description="resource -> short | exhausted | replenished")
   makespan_s: Optional[float] = None
   ok: Optional[bool] = None
 
@@ -105,6 +120,27 @@ def apply(state: SimState, event: SimEvent) -> SimState:
   elif kind == "operation.started":
     op = state.operations.setdefault(d["op"], OperationState())
     op.status, op.start_s, op.instruments = "running", event.t, list(d.get("instruments", []))
+    op.end_s, op.error = None, None
+    op.attempt = d.get("attempt", 0)  # only retries carry it, so older recordings fold the same
+  elif kind == "operation.attempt_failed":
+    op = state.operations.setdefault(d["op"], OperationState())
+    op.status, op.end_s, op.error = "retrying", event.t, d.get("error")
+  elif kind == "operation.delayed":
+    op = state.operations.setdefault(d["op"], OperationState())
+    op.delay_s += d.get("delay_s") or d.get("extra_s") or 0.0
+    if d.get("phase") == "start":
+      op.status = "delayed"
+  elif kind == "instrument.failed":
+    inst = state.instruments.setdefault(d["instance"], InstrumentRuntime(name=d["instance"]))
+    inst.state, inst.operation, inst.fault = "down", None, d.get("reason")
+  elif kind == "instrument.recovered":
+    inst = state.instruments.setdefault(d["instance"], InstrumentRuntime(name=d["instance"]))
+    inst.state, inst.fault = "idle", None
+  elif kind == "recovery":
+    state.recoveries += 1
+  elif kind in ("resource.shortage", "resource.exhausted", "resource.replenished"):
+    state.resources[d["resource"]] = {"resource.shortage": "short", "resource.exhausted": "exhausted",
+                                      "resource.replenished": "replenished"}[kind]
   elif kind == "operation.completed":
     op = state.operations.setdefault(d["op"], OperationState())
     op.status, op.end_s = "done", event.t

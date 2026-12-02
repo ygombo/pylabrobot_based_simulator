@@ -293,7 +293,7 @@ export class ExperimentPanel {
       const missing = (value === null || value === undefined) && spec.required;
       return h('div', { class: `param ${pending ? 'pending' : ''} ${missing ? 'missing' : ''}`, title: spec.description || '' },
         h('span', { class: 'param-label' }, spec.label),
-        h('span', { class: 'input-unit' }, input, h('em', {}, spec.unit || '')),
+        h('span', { class: 'input-unit' }, input, h('em', { title: spec.unit || '' }, spec.unit || '')),
         pending ? h('span', { class: 'src src-user' }, 'edited') : sourceBadge(param.source));
     });
     const dirty = Object.keys(this.pending).length > 0;

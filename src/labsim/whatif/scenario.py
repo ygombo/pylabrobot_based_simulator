@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Literal, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from labsim.failures import FailurePlan, check_plan, describe_plan, describe_recovery
 from labsim.ir.changes import ApplyContext, ChangeRejected, apply_changes
 from labsim.ir.models import Experiment, schedule_fingerprint
 from labsim.ir.validation import Issue, Severity, rank_candidates, role_requirements
@@ -52,6 +53,8 @@ class Variation(BaseModel):
   assignments: Dict[str, Optional[str]] = Field(default_factory=dict, description="Role id -> instance id")
   duration_factors: Dict[str, float] = Field(default_factory=dict, description="Role id -> factor (0.05 to 20)")
   durations: Dict[str, float] = Field(default_factory=dict, description="Operation id -> seconds")
+  failures: Optional[FailurePlan] = Field(default=None, description="Failures injected when the scenario is simulated "
+                                                                     "(labsim.failures); plans never assume them")
 
   def is_empty(self) -> bool:
     return self == Variation()
@@ -95,6 +98,7 @@ class Derived(BaseModel):
   changes: List[str] = Field(default_factory=list, description="What the scenario changes, in words")
   notes: List[str] = Field(default_factory=list)
   issues: List[Issue] = Field(default_factory=list)
+  failures: Optional[FailurePlan] = None
 
 
 def _surface_pose(layout: LabLayout, definitions: Mapping[str, InstrumentDefinition],
@@ -167,6 +171,12 @@ def describe(variation: Variation, experiment: Experiment, layout: Optional[LabL
     out.append(f"{roles.get(role, role)} {'faster' if f < 1 else 'slower'} (x{f:g})")
   for op, s in variation.durations.items():
     out.append(f"{op} takes {s:g} s")
+  if variation.failures is not None and variation.failures.injects():
+    labels = {**names, **{r.id: r.name for r in experiment.resources}}
+    out += [f"failure: {d}" for d in describe_plan(variation.failures, labels)]
+    recovery = describe_recovery(variation.failures.recovery)
+    if recovery:
+      out.append("recovery: " + ", ".join(recovery))
   return out
 
 
@@ -277,8 +287,17 @@ def derive(base: Experiment, layout: Optional[LabLayout], definitions: Mapping[s
     allocation = "pool"
     notes.append("instruments added: plates are spread over every capable instrument (instrument pool)")
   allocation = allocation or ("pool" if objective == "balance" else "assigned")
+  failures = variation.failures if variation.failures is not None and variation.failures.injects() else None
+  if variation.failures is not None:
+    problems = check_plan(variation.failures, experiment, derived_layout)
+    if problems:
+      raise ChangeRejected("the failure plan does not fit: " + "; ".join(problems))
+    if failures is not None:
+      notes.append("failures happen only when the scenario is simulated: its plan is the plan without them")
+
   # The schedule stored in the base belongs to the base; the scenario is planned afresh.
   experiment = experiment.model_copy(update={"schedule": None})
   return Derived(experiment=experiment, layout=derived_layout, objective=objective, allocation=allocation,
                  added=added, removed=list(variation.remove_instruments),
-                 changes=describe(variation, base, layout), notes=notes, issues=issues)
+                 changes=describe(variation, base, derived_layout or layout), notes=notes, issues=issues,
+                 failures=variation.failures)

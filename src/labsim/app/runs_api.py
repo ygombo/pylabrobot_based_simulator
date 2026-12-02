@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from labsim.engine.process import SPEEDS, RunInfo, RunManager
+from labsim.failures import FailurePlan, check_plan
 from labsim.ir import ExperimentStore, Source, service
 from labsim.ir.models import OperationOutput, Results, schedule_fingerprint
 from labsim.planning import OBJECTIVES, plan
@@ -25,6 +26,7 @@ class StartRunRequest(BaseModel):
   allocation: Optional[str] = None
   speed: Optional[float] = Field(default=None, description="Simulated seconds per wall second; null = as fast as possible")
   seed: int = 0
+  failures: Optional[FailurePlan] = Field(default=None, description="Failures to inject and how to recover (labsim.failures)")
 
 
 class ControlRequest(BaseModel):
@@ -34,6 +36,75 @@ class ControlRequest(BaseModel):
 
 class SaveRequest(BaseModel):
   use_measured_durations: bool = False
+
+
+class RunRefused(ValueError):
+  """The run cannot start, or its results cannot be saved; the message says why."""
+
+
+def start_experiment_run(runs: RunManager, twin: TwinStore, experiment, objective: Optional[str] = None,
+                         allocation: Optional[str] = None, seed: int = 0, speed: Optional[float] = None,
+                         failures: Optional[FailurePlan] = None):
+  """Plan and start a recorded run of one experiment version: what the app's Start button and
+  `labsim run` both do. The objective defaults to the stored schedule's when it is current."""
+  layout, definitions = service.lab_for(experiment, twin)
+  if objective is None:
+    fresh = experiment.schedule is not None and experiment.schedule.fingerprint == schedule_fingerprint(experiment)
+    objective = experiment.schedule.objective if fresh else "makespan"
+    allocation = allocation or (experiment.schedule.allocation if fresh else None)
+  if objective not in OBJECTIVES:
+    raise RunRefused(f"unknown objective {objective!r}")
+  if speed is not None and speed <= 0:
+    raise RunRefused("speed must be positive (or null for as fast as possible)")
+  if failures is not None:
+    problems = check_plan(failures, experiment, layout)
+    if problems:
+      raise RunRefused("the failure plan does not fit: " + "; ".join(problems))
+  try:
+    workflow = build_workflow(experiment, layout, definitions)
+    predicted = plan(experiment, layout, definitions, objective, allocation, workflow=workflow)
+  except ValueError as e:
+    raise RunRefused(f"cannot run: {e}") from None
+  return runs.start(
+    json.loads(experiment.model_dump_json()), json.loads(layout.model_dump_json()) if layout else None,
+    [json.loads(d.model_dump_json()) for d in (definitions or {}).values()],
+    objective, allocation, seed, speed,
+    workflow=json.loads(workflow.model_dump_json()), plan=json.loads(predicted.model_dump_json()),
+    failures=json.loads(failures.model_dump_json()) if failures is not None else None,
+  )
+
+
+def save_run_results(runs: RunManager, twin: TwinStore, store: ExperimentStore, run, use_measured_durations: bool = False):
+  """Store a finished run's results in the experiment version it ran (a new version), marked
+  simulated. Returns (experiment, notes)."""
+  if not run.finished or not run.info.result:
+    raise RunRefused("the run has not finished")
+  result = run.info.result
+  if run.info.scenario_id:
+    raise RunRefused(f"this run simulated the scenario {run.info.scenario_name!r}, not the experiment; "
+                     "its results cannot be saved into the experiment")
+  if run.info.injected:
+    raise RunRefused("failures were injected into this run (" + "; ".join(run.info.injected[:3]) +
+                     "); its results cannot be saved into the experiment")
+  if run.info.status not in ("completed",):
+    raise RunRefused(f"the run {run.info.status}; only completed runs can be saved")
+  outputs = [OperationOutput(operation_id=op, kind="simulated", data=data)
+             for op, data in result.get("outputs", {}).items()]
+  results = Results(
+    outputs=outputs,
+    errors=[f"{op}: {msg}" for op, msg in {**result.get("failures", {}), **result.get("skipped", {})}.items()],
+    warnings=list(result.get("warnings", [])), recording_id=run.info.id,
+  )
+  changes: List[Dict[str, Any]] = [{"type": "set_results", "results": results.model_dump(mode="json")}]
+  if use_measured_durations:
+    for op, seconds in result.get("durations", {}).items():
+      if op in result.get("outputs", {}):
+        changes.append({"type": "update_operation", "id": op,
+                        "fields": {"estimated_duration_s": seconds, "duration_source": Source.SIMULATED.value}})
+  saved, entries, notes = service.commit_changes(store, run.info.experiment_id, run.info.version, changes,
+                                                 Source.USER, twin, history_source="simulation")
+  runs.mark_saved(run, saved.version)
+  return saved, notes
 
 
 def build_router(runs: RunManager, twin: TwinStore, store: ExperimentStore) -> APIRouter:
@@ -48,27 +119,11 @@ def build_router(runs: RunManager, twin: TwinStore, store: ExperimentStore) -> A
   @router.post("/experiments/{experiment_id}/runs", response_model=RunInfo, status_code=201)
   def start(experiment_id: str, request: StartRunRequest) -> RunInfo:
     experiment = store.get(experiment_id, request.version)
-    layout, definitions = service.lab_for(experiment, twin)
-    objective, allocation = request.objective, request.allocation
-    if objective is None:  # the stored schedule's objective when it is current
-      fresh = experiment.schedule is not None and experiment.schedule.fingerprint == schedule_fingerprint(experiment)
-      objective = experiment.schedule.objective if fresh else "makespan"
-      allocation = allocation or (experiment.schedule.allocation if fresh else None)
-    if objective not in OBJECTIVES:
-      raise HTTPException(422, f"unknown objective {objective!r}")
-    if request.speed is not None and request.speed <= 0:
-      raise HTTPException(422, "speed must be positive (or null for as fast as possible)")
     try:
-      workflow = build_workflow(experiment, layout, definitions)
-      predicted = plan(experiment, layout, definitions, objective, allocation, workflow=workflow)
-    except ValueError as e:
-      raise HTTPException(422, f"cannot run: {e}") from None
-    run = runs.start(
-      json.loads(experiment.model_dump_json()), json.loads(layout.model_dump_json()) if layout else None,
-      [json.loads(d.model_dump_json()) for d in (definitions or {}).values()],
-      objective, allocation, request.seed, request.speed,
-      workflow=json.loads(workflow.model_dump_json()), plan=json.loads(predicted.model_dump_json()),
-    )
+      run = start_experiment_run(runs, twin, experiment, request.objective, request.allocation, request.seed,
+                                 request.speed, request.failures)
+    except RunRefused as e:
+      raise HTTPException(422, str(e)) from None
     return run.info
 
   @router.get("/runs", response_model=List[RunInfo])
@@ -127,30 +182,10 @@ def build_router(runs: RunManager, twin: TwinStore, store: ExperimentStore) -> A
   def save(run_id: str, request: SaveRequest) -> Dict[str, Any]:
     """Store the run's results in the experiment version it ran (a new version), marked simulated."""
     run = get_run(run_id)
-    if not run.finished or not run.info.result:
-      raise HTTPException(409, "the run has not finished")
-    result = run.info.result
-    if run.info.scenario_id:
-      raise HTTPException(409, f"this run simulated the scenario {run.info.scenario_name!r}, not the experiment; "
-                               "its results cannot be saved into the experiment")
-    if run.info.status not in ("completed",):
-      raise HTTPException(409, f"the run {run.info.status}; only completed runs can be saved")
-    outputs = [OperationOutput(operation_id=op, kind="simulated", data=data)
-               for op, data in result.get("outputs", {}).items()]
-    results = Results(
-      outputs=outputs,
-      errors=[f"{op}: {msg}" for op, msg in {**result.get("failures", {}), **result.get("skipped", {})}.items()],
-      warnings=list(result.get("warnings", [])), recording_id=run.info.id,
-    )
-    changes: List[Dict[str, Any]] = [{"type": "set_results", "results": results.model_dump(mode="json")}]
-    if request.use_measured_durations:
-      for op, seconds in result.get("durations", {}).items():
-        if op in result.get("outputs", {}):
-          changes.append({"type": "update_operation", "id": op,
-                          "fields": {"estimated_duration_s": seconds, "duration_source": Source.SIMULATED.value}})
-    saved, entries, notes = service.commit_changes(store, run.info.experiment_id, run.info.version, changes,
-                                                   Source.USER, twin, history_source="simulation")
-    runs.mark_saved(run, saved.version)
+    try:
+      saved, notes = save_run_results(runs, twin, store, run, request.use_measured_durations)
+    except RunRefused as e:
+      raise HTTPException(409, str(e)) from None
     return {"experiment": saved.model_dump(mode="json"), "notes": notes,
             "validation": service.validate(saved, twin).model_dump(mode="json")}
 

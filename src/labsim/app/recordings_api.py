@@ -155,7 +155,7 @@ def build_router(store: RecordingStore, twin: TwinStore) -> APIRouter:
   @router.get("/{recording_id}/snapshots")
   def snapshots(recording_id: str) -> List[Dict[str, Any]]:
     with opened(recording_id) as reader:
-      return [{"sequence": s.sequence, "simulation_time_ms": s.simulation_time_ms} for s in reader.snapshots()]
+      return [{"sequence": seq, "simulation_time_ms": t} for seq, t in reader.snapshots().headers()]
 
   @router.get("/{recording_id}/state")
   def state(recording_id: str, t: float) -> Dict[str, Any]:

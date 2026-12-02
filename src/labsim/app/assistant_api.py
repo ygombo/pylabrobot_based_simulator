@@ -75,7 +75,7 @@ def build_router(assistant: Assistant, twin: TwinStore, experiments: ExperimentS
   @router.post("/proposals/{proposal_id}/apply")
   def apply(proposal_id: str) -> Dict[str, Any]:
     proposal, experiment = assistant.apply(proposal_id)
-    return {"proposal": proposal.model_dump(mode="json"),
+    return {"proposal": proposal.model_dump(mode="json"), "scenario_id": proposal.applied_scenario_id,
             "experiment": experiment.model_dump(mode="json"),
             "validation": service.validate(experiment, twin).model_dump(mode="json")}
 

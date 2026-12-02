@@ -50,13 +50,14 @@ export function fromServerState(py, timeline, seq) {
   return {
     status: py.status, t: py.t, speed: py.speed, planned: timeline.planned_s, makespan: py.makespan_s, ok: py.ok,
     experimentId: py.experiment_id, version: py.version,
-    instruments: map(py.instruments, (i, id) => ({ name: i.name, kind: kinds[id], state: i.state, op: i.operation, commands: i.commands })),
+    instruments: map(py.instruments, (i, id) => ({ name: i.name, kind: kinds[id], state: i.state, op: i.operation, commands: i.commands, fault: i.fault })),
     labware: { ...py.labware },
     moving: map(py.moving, (m) => ({ from: m.from, to: m.to, op: m.op, start: m.start_s })),
-    operations: map(py.operations, (o) => ({ status: o.status, start: o.start_s, end: o.end_s, instruments: o.instruments, error: o.error })),
+    operations: map(py.operations, (o) => ({ status: o.status, start: o.start_s, end: o.end_s, instruments: o.instruments, error: o.error, attempt: o.attempt, delay: o.delay_s })),
     measurements: timeline.measurements.filter((m) => m.seq <= seq).map((m) => m.data),
     warnings: [...py.warnings, ...(failed ? [failed.label] : [])],
     events: py.events,
+    recoveries: py.recoveries || 0, resources: { ...(py.resources || {}) }, failures: timeline.injected || [],
   };
 }
 
@@ -175,8 +176,9 @@ export class PlaybackTimeline {
       const x = ops.get(o.op || o.id);
       const id = o.op || o.id;
       const status = o.status;
+      const note = status === 'failed' ? '\nFAILED' : status === 'retried' ? '\nattempt failed; tried again' : '';
       const g = s('g', { class: `pb-bar ${status} ${sel.kind === 'operation' && sel.id === id ? 'selected' : ''} ${extra}`, 'data-op': id },
-        s('title', {}, `${id} · ${x?.description || ''}\n${clock(start)} – ${clock(end)} (${clock(end - start)})${status === 'failed' ? '\nFAILED' : ''}`),
+        s('title', {}, `${id} · ${x?.description || ''}\n${clock(start)} – ${clock(end)} (${clock(end - start)})${note}`),
         s('rect', { x: X(start), y, width: w, height, rx: 2, fill: color(x?.group ?? o.group) }),
         w > 50 && height >= 12 && s('text', { x: X(start) + 3, y: y + height / 2 + 4, class: 'bar-text' }, (x?.description || id).slice(0, Math.floor(w / 6.2))));
       g.addEventListener('click', (e) => { e.stopPropagation(); this.onSelect({ kind: 'operation', id }); });
@@ -194,6 +196,10 @@ export class PlaybackTimeline {
           svg.append(s('rect', { x: X(hold.start_s), y: y + 2, width: Math.max(1, (hold.end_s - hold.start_s) * pps), height: ROW - 4, class: 'hold' },
             s('title', {}, `${hold.labware} on ${l.name}: ${clock(hold.start_s)} – ${clock(hold.end_s)}`)));
         }
+        for (const d of (timeline.downtime || []).filter((x) => x.instance === l.instance)) {
+          svg.append(s('rect', { x: X(d.start_s), y: y + 1, width: Math.max(2, (d.end_s - d.start_s) * pps), height: ROW - 2, class: 'pb-down' },
+            s('title', {}, `${l.name} down ${clock(d.start_s)} – ${clock(d.end_s)}${d.repaired ? '' : ' (not repaired)'}${d.reason ? `: ${d.reason}` : ''}`)));
+        }
         const rowsEnd = [];
         const rowOf = l.intervals.map((b) => {
           let r = rowsEnd.findIndex((end) => end <= b.start_s + 1e-6);
@@ -208,6 +214,7 @@ export class PlaybackTimeline {
         const waited = list.reduce((sum, o) => sum + o.waited_s, 0);
         labels.push(h('div', { class: 'pb-label plate', style: `top:${y}px` }, h('span', {}, `Plate ${row.group}`), waited > 0.5 ? h('small', {}, `waits ${clock(waited)}`) : ''));
         for (const o of list) {
+          for (const a of o.attempts || []) svg.append(opBar({ ...o, status: 'retried' }, a.start_s, a.end_s, y + 7, 10));
           if (o.waited_s > 0.5) {
             svg.append(s('rect', { x: X(o.ready_s), y: y + 9, width: Math.max(1, o.waited_s * pps), height: 6, class: 'wait' },
               s('title', {}, `${o.id} waited ${clock(o.waited_s)}: ready at ${clock(o.ready_s)}, started at ${clock(o.start_s)}`)));
@@ -256,7 +263,7 @@ export class PlaybackTimeline {
     this.scroll.replaceChildren(svg);
     this.toolbar.replaceChildren(
       h('span', { class: 'section-title inline' }, 'Timeline'),
-      h('span', { class: 'muted' }, 'click to seek · bars: operations by plate · hatched: waiting · grey: plate held · pills: transfers · ticks: events'),
+      h('span', { class: 'muted' }, `click to seek · bars: operations by plate · hatched: waiting · grey: plate held · pills: transfers · ticks: events${(timeline.downtime || []).length ? ' · red band: instrument down' : ''}`),
       h('span', { class: 'spacer' }),
       h('button', { class: 'icon-btn', title: 'Zoom out', disabled: this.zoom <= 1, onclick: () => this.setZoom(this.zoom / 2) }, '−'),
       h('span', { class: 'mono muted' }, `${this.zoom}×`),

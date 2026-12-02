@@ -1,0 +1,50 @@
+{
+  "experiment_id": "exp_6cad827ba2",
+  "scenarios": [
+    {
+      "id": "scn_bac286c16a",
+      "experiment_id": "exp_6cad827ba2",
+      "name": "Another shaker",
+      "description": "",
+      "variation": {
+        "objective": null,
+        "allocation": null,
+        "parameters": {},
+        "add_instruments": [
+          {
+            "copy_of": "heater_shaker",
+            "name": null
+          }
+        ],
+        "remove_instruments": [],
+        "assignments": {},
+        "duration_factors": {},
+        "durations": {}
+      },
+      "source": "user",
+      "rationale": "",
+      "created_at": "2026-12-02T09:05:15.550419Z",
+      "updated_at": "2026-12-02T09:05:15.550422Z"
+    },
+    {
+      "id": "scn_cf1a2e8c3c",
+      "experiment_id": "exp_6cad827ba2",
+      "name": "FIFO",
+      "description": "",
+      "variation": {
+        "objective": "fifo",
+        "allocation": null,
+        "parameters": {},
+        "add_instruments": [],
+        "remove_instruments": [],
+        "assignments": {},
+        "duration_factors": {},
+        "durations": {}
+      },
+      "source": "user",
+      "rationale": "",
+      "created_at": "2026-12-02T09:05:15.563522Z",
+      "updated_at": "2026-12-02T09:05:15.563525Z"
+    }
+  ]
+}

@@ -6,9 +6,11 @@ import bisect
 import copy
 import hashlib
 import json
+import re
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import ValidationError
 
@@ -29,6 +31,58 @@ from labsim.recording.format import (
 
 class RecordingError(Exception):
   pass
+
+
+_HEADER = re.compile(r'^\{"sequence":(-?\d+),"simulation_time_ms":(-?\d+),')
+
+
+class Snapshots(Sequence):
+  """Snapshot lines of a recording. Positions (sequence, time) come from each line's start;
+  a snapshot's state is parsed the first time it is used. A partial recording may end in a
+  half-written line, which is ignored."""
+
+  def __init__(self, lines: List[str], tolerate_last: bool = False) -> None:
+    self._lines = lines
+    self._parsed: Dict[int, Snapshot] = {}
+    self._headers: List[Tuple[int, int]] = []
+    for i, line in enumerate(lines):
+      m = _HEADER.match(line)
+      if m:
+        self._headers.append((int(m.group(1)), int(m.group(2))))
+        continue
+      try:  # written by another serializer: parse it whole
+        snap = Snapshot.model_validate_json(line)
+      except ValidationError:
+        if tolerate_last and i == len(lines) - 1:
+          self._lines = lines[:-1]
+          break
+        raise
+      self._parsed[i] = snap
+      self._headers.append((snap.sequence, snap.simulation_time_ms))
+    if tolerate_last and self._lines and len(self._lines) == len(lines):
+      try:
+        self[len(self._lines) - 1]
+      except ValidationError:
+        self._lines = self._lines[:-1]
+        self._headers = self._headers[:-1]
+
+  def headers(self) -> List[Tuple[int, int]]:
+    """(sequence, simulation_time_ms) of every snapshot, without parsing states."""
+    return list(self._headers)
+
+  def __len__(self) -> int:
+    return len(self._headers)
+
+  def __getitem__(self, index):
+    if isinstance(index, slice):
+      return [self[i] for i in range(*index.indices(len(self)))]
+    if index < 0:
+      index += len(self)
+    if not 0 <= index < len(self):
+      raise IndexError(index)
+    if index not in self._parsed:
+      self._parsed[index] = Snapshot.model_validate_json(self._lines[index])
+    return self._parsed[index]
 
 
 class RecordingReader:
@@ -55,7 +109,7 @@ class RecordingReader:
         raise RecordingError(f"no recording at {self.path}")
       self.manifest = None
     self._events: Optional[List[RecordedEvent]] = None
-    self._snapshots: Optional[List[Snapshot]] = None
+    self._snapshots: Optional[Snapshots] = None
 
   # Raw files.
 
@@ -109,18 +163,11 @@ class RecordingReader:
   def sim_events(self) -> List[SimEvent]:
     return [e.to_sim() for e in self.events()]
 
-  def snapshots(self) -> List[Snapshot]:
+  def snapshots(self) -> "Snapshots":
+    """The snapshots, parsed when used: opening a recording reads only their positions."""
     if self._snapshots is None:
       text = self.read_bytes("snapshots.jsonl").decode("utf-8") if self.has("snapshots.jsonl") else ""
-      snaps = []
-      lines = [l for l in text.splitlines() if l.strip()]
-      for i, line in enumerate(lines):
-        try:
-          snaps.append(Snapshot.model_validate_json(line))
-        except ValidationError:
-          if self.sealed or i != len(lines) - 1:
-            raise
-      self._snapshots = snaps
+      self._snapshots = Snapshots([l for l in text.splitlines() if l.strip()], tolerate_last=not self.sealed)
     return self._snapshots
 
   # Seeking: nearest snapshot at or before t, then the events after it.
@@ -128,7 +175,7 @@ class RecordingReader:
   def state_at(self, t_s: float) -> SimState:
     t_ms = int(round(t_s * 1000))
     snaps = self.snapshots()
-    times = [s.simulation_time_ms for s in snaps]
+    times = [h[1] for h in snaps.headers()]
     i = bisect.bisect_right(times, t_ms) - 1
     if i >= 0:
       base = snaps[i]
@@ -166,7 +213,7 @@ class RecordingReader:
       checked["files"] = len(self.manifest.files)
     try:
       events = self.events()
-      snapshots = self.snapshots()
+      snapshots = list(self.snapshots()) if deep else self.snapshots()  # deep: every state parsed
     except (ValidationError, ValueError) as e:
       return IntegrityReport(ok=False, problems=problems + [f"unreadable content: {e}"], checked=checked)
     checked["events"] = len(events)
@@ -190,7 +237,7 @@ class RecordingReader:
         while index < len(events) and events[index].sequence <= snap.sequence:
           apply(state, events[index].to_sim())
           index += 1
-        if state.model_dump() != snap.state.model_dump():
+        if state != snap.state:
           problems.append(f"snapshot at sequence {snap.sequence} differs from the replayed events")
           break
       checked["snapshots_replayed"] = len(snapshots)

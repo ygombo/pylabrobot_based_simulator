@@ -7,6 +7,7 @@
 // transport controls, an interactive timeline and event details. Playback never starts, controls
 // or saves a run.
 
+import { FailureEditor } from './failures.js';
 import { h } from './panels.js';
 import { PLAYBACK_SPEEDS } from './player.js';
 import { PlaybackTimeline, RecordingSource, parseClock, recordedLayout } from './playback.js';
@@ -51,8 +52,27 @@ function describeEvent(e) {
     case 'labware.moving': return `${d.labware} leaving ${d.from ?? '—'} for ${d.to ?? '—'}`;
     case 'labware.moved': return `${d.labware}: ${d.from ?? '—'} → ${d.to ?? '—'} (${d.how})`;
     case 'measurement': return `read ${d.labware} (${d.mode}${d.wavelength_nm ? ` ${d.wavelength_nm} nm` : ''})`;
-    case 'run.completed': return `run completed ${d.ok ? 'ok' : 'with failures'}: ${clock(d.makespan_s)}`;
+    case 'run.completed': return `run completed ${d.ok ? 'ok' : 'with failures'}: ${clock(d.makespan_s)}${d.recoveries ? ` · ${d.recoveries} recovery decision(s)` : ''}`;
+    case 'operation.attempt_failed': return `attempt ${d.attempt} of ${d.op} failed: ${d.error}`;
+    case 'operation.delayed': return d.phase === 'start' ? `${d.op} starts ${clock(d.delay_s)} late (${d.reason})` : `${d.op} runs ${clock(d.extra_s)} longer (${d.reason})`;
+    case 'instrument.failed': return `${d.instance} DOWN: ${d.reason}${d.until_s != null ? ` (repaired at ${clock(d.until_s)})` : ' (for the rest of the run)'}`;
+    case 'instrument.recovered': return `${d.instance} repaired`;
+    case 'resource.shortage': return `${d.name || d.resource}: only ${d.available} ${d.unit} (normally ${d.normal})`;
+    case 'resource.exhausted': return `${d.resource} ran out (${d.op})`;
+    case 'resource.replenished': return `${d.name || d.resource} replenished: ${d.amount}`;
+    case 'recovery': return describeRecovery(d);
     default: return e.type.replace('run.', 'run ') + (d.message ? `: ${d.message}` : d.speed !== undefined ? `: ${d.speed ?? 'max'}` : '');
+  }
+}
+
+function describeRecovery(d) {
+  switch (d.action) {
+    case 'retry': return `recovery: retry ${d.op} (attempt ${d.attempt}) at ${clock(d.at_s)}`;
+    case 'switch': return `recovery: ${d.op} moves from ${d.from} to ${d.to}`;
+    case 'wait': return `recovery: ${d.op} waits for ${d.instance} (repaired at ${clock(d.until_s)})`;
+    case 'replenish': return `recovery: replenish ${d.resource} at ${clock(d.at_s)}, then retry ${d.op}`;
+    case 'abort': return `recovery: abort the run (${d.detail || d.op})`;
+    default: return `recovery: ${d.action} ${d.op || ''}`;
   }
 }
 
@@ -74,6 +94,10 @@ export class SimulationView {
     this.banner = h('div', { class: 'pb-banner', hidden: true });
     viewport.container.append(this.hud, this.banner);
     this.selection = null; // playback: { kind: operation | event | transfer | instrument, ... }
+    this.failureEditor = null; // failures to inject into the next run (labsim.failures)
+    this.failuresFor = null;
+    this.showFailures = false;
+    this.lab = null; // the experiment's lab (instruments a failure can hit)
     this.timeline = new PlaybackTimeline({
       onSeek: (t) => { this.player.pause(); this.player.setTime(t); },
       onSelect: (sel) => this.select(sel),
@@ -108,8 +132,33 @@ export class SimulationView {
     const x = this.experiments.experiment;
     // A recording plays back on its own: switching the experiment in the editor does not close it.
     if (this.run && x && this.run.experiment_id !== x.id && !this.playback) this.reset();
+    if (x?.lab_id !== this.lab?.id) this.lab = x?.lab_id ? await request('GET', `/api/labs/${x.lab_id}`).catch(() => null) : null;
     await this.refreshRuns();
     this.render();
+  }
+
+  // The failure editor for the experiment shown (kept while only its version changes).
+  failures() {
+    const x = this.experiments.experiment;
+    const key = `${x.id}|${this.lab?.id || ''}`;
+    if (!this.failureEditor || this.failuresFor !== key) {
+      const previous = this.failuresFor?.split('|')[0] === x.id ? this.failureEditor : null;
+      let plan = null;
+      try { plan = previous?.value() || null; } catch { plan = null; }
+      const instruments = (this.lab?.instruments || []).filter((i) => this.editor.definition(i.definition_id)?.category !== 'furniture');
+      this.failureEditor = new FailureEditor({ experiment: x, instruments, plan, onChange: () => this.updateFailureButton() });
+      this.failuresFor = key;
+    }
+    this.failureEditor.experiment = x;
+    return this.failureEditor;
+  }
+
+  updateFailureButton() {
+    const button = this.root.querySelector('.sim-failures-btn');
+    if (!button || !this.failureEditor) return;
+    const n = this.failureEditor.count();
+    button.textContent = n ? `⚡ Failures (${n})` : 'Failures…';
+    button.classList.toggle('active', n > 0);
   }
 
   async refreshRuns() {
@@ -218,9 +267,18 @@ export class SimulationView {
   async start() {
     const x = this.experiments.experiment;
     if (!x) return;
+    let failures = null;
+    try {
+      failures = this.failureEditor ? this.failureEditor.value() : null;
+    } catch (e) {
+      return this.handlers.toast(e.message, 'error'); // the user's input, not a fault
+    }
     this.reset();
     await this.handlers.guarded(async () => {
-      const run = await request('POST', `/api/experiments/${x.id}/runs`, { version: x.version, objective: this.defaultObjective(), speed: this.speed });
+      const body = { version: x.version, objective: this.defaultObjective(), speed: this.speed };
+      if (failures) body.failures = failures;
+      const run = await request('POST', `/api/experiments/${x.id}/runs`, body);
+      if (run.injected?.length) this.handlers.toast(`Running with ${run.injected.length} injected failure(s): ${run.injected[0]}${run.injected.length > 1 ? ' …' : ''}`);
       this.player.startLive(run);
       this.listen(run.id);
       this.render();
@@ -421,6 +479,9 @@ export class SimulationView {
       h('label', {}, 'Speed ', h('select', {
         onchange: (e) => { this.speed = e.target.value === '' ? null : Number(e.target.value); if (live) this.control('speed', this.speed); },
       }, SPEEDS.map(([v, label]) => h('option', { value: v ?? '', selected: v === this.speed }, label)))),
+      h('button', { class: `btn sim-failures-btn ${this.failureEditor?.count() ? 'active' : ''}`, title: 'Inject failures into the run and choose how it recovers (simulation only)',
+        onclick: () => { this.showFailures = !this.showFailures; this.render(); } },
+        this.failureEditor?.count() ? `⚡ Failures (${this.failureEditor.count()})` : 'Failures…'),
       h('button', { class: 'btn primary', disabled: live, onclick: () => this.start() }, finished ? 'Run again' : 'Start'),
       latest.status === 'paused'
         ? h('button', { class: 'btn', onclick: () => this.control('resume') }, 'Resume')
@@ -459,7 +520,7 @@ export class SimulationView {
     const instruments = h('div', { class: 'sim-col' },
       h('div', { class: 'section-title' }, 'Instruments'),
       Object.entries(s.instruments).map(([id, i]) => h('div', { class: `sim-inst ${i.state}`, onclick: () => this.labShown() && this.viewport.focus(id) },
-        h('span', { class: 'dot' }, '●'), h('span', {}, i.name), h('small', {}, i.op || (i.kind === 'virtual' ? 'virtual' : 'idle'), i.commands ? ` · ${i.commands} cmds` : ''))),
+        h('span', { class: 'dot' }, '●'), h('span', {}, i.name), h('small', {}, i.state === 'down' ? `DOWN${i.fault ? `: ${i.fault}` : ''}` : i.op || (i.kind === 'virtual' ? 'virtual' : 'idle'), i.commands ? ` · ${i.commands} cmds` : ''))),
       h('div', { class: 'section-title' }, 'Labware'),
       Object.entries(s.labware).filter(([id]) => this.labwareInfo()[id]?.kind === 'plate').map(([id, where]) =>
         h('div', { class: 'sim-lw' }, h('span', {}, id), h('small', {}, s.moving[id] ? `moving to ${s.instruments[s.moving[id].to]?.name || s.moving[id].to}` : s.instruments[where]?.name || where || 'off deck'))));
@@ -480,10 +541,17 @@ export class SimulationView {
         onclick: () => (r.scenario_id && r.recording_id && r.status !== 'running' ? this.openRecording(r.recording_id) : this.view(r.id)),
         title: r.scenario_id ? 'What-if scenario: opens its recording in playback' : '',
       },
-        h('span', {}, `v${r.version} · ${r.scenario_name ? `scenario “${r.scenario_name}”` : OBJECTIVE_LABELS[r.objective] || r.objective}`),
+        h('span', {}, `v${r.version} · ${r.scenario_name ? `scenario “${r.scenario_name}”` : OBJECTIVE_LABELS[r.objective] || r.objective}`,
+          r.injected?.length ? h('span', { class: 'badge warn', title: r.injected.join('\n') }, `⚡ ${r.injected.length}`) : ''),
         h('small', {}, `${r.status}${r.result?.makespan_s ? ` · ${clock(r.result.makespan_s)}` : ''}${r.saved_version ? ` · saved v${r.saved_version}` : ''}`))));
 
-    this.root.replaceChildren(...[controls, status, timeline,
+    let failurePanel = null;
+    if (this.showFailures) {
+      const editor = this.failures();
+      editor.el.inert = live;
+      failurePanel = h('div', { class: 'sim-failures' }, editor.el);
+    }
+    this.root.replaceChildren(...[controls, failurePanel, status, timeline,
       latest.warnings.length > 0 && h('div', { class: 'notice' }, latest.warnings.join(' · ')),
       finished && this.results(),
       this.run && p.events.length > 0 && this.asRunGantt(s),
@@ -518,6 +586,7 @@ export class SimulationView {
       h('span', {}, `${tl.events} events · ${clock(tl.duration_s)} simulated`),
       tl.planned_s != null && h('span', { class: 'muted' }, `planned ${clock(tl.planned_s)}`),
       final.warnings.length > 0 && h('span', { class: 'text-warning', title: final.warnings.join('\n') }, `${final.warnings.length} warning(s)`),
+      (tl.injected || []).length > 0 && h('span', { class: 'badge warn', title: `Injected failures:\n${tl.injected.join('\n')}` }, `⚡ ${tl.injected.length} injected`),
       h('span', { class: 'spacer' }),
       h('span', { class: 'rec-links' }, meta.recording_id,
         h('a', { class: 'link-btn', href: recordingsApi.downloadUrl(meta.recording_id), download: '' }, 'export .labrec'),
@@ -537,7 +606,7 @@ export class SimulationView {
     const instruments = h('div', { class: 'sim-col' },
       h('div', { class: 'section-title' }, `Instruments at ${fine(p.t)}`),
       Object.entries(state.instruments).map(([id, i]) => h('div', { class: `sim-inst ${i.state} ${selInst === id ? 'selected' : ''}`, onclick: () => this.select({ kind: 'instrument', id }) },
-        h('span', { class: 'dot' }, '●'), h('span', {}, i.name), h('small', {}, i.op || (i.kind === 'virtual' ? 'virtual' : 'idle'), i.commands ? ` · ${i.commands} cmds` : ''))),
+        h('span', { class: 'dot' }, '●'), h('span', {}, i.name), h('small', {}, i.state === 'down' ? `DOWN${i.fault ? `: ${i.fault}` : ''}` : i.op || (i.kind === 'virtual' ? 'virtual' : 'idle'), i.commands ? ` · ${i.commands} cmds` : ''))),
       h('div', { class: 'section-title' }, 'Labware'),
       Object.entries(state.labware).filter(([id]) => this.labwareInfo()[id]?.kind === 'plate').map(([id, where]) =>
         h('div', { class: 'sim-lw' }, h('span', {}, id), h('small', {}, state.moving[id] ? `moving to ${name(state.moving[id].to)}` : name(where)))));
@@ -705,6 +774,12 @@ export class SimulationView {
       const d = e.data;
       if (e.type === 'run.started') for (const [lw, where] of Object.entries(d.labware)) if (where && this.labwareInfo()[lw]?.kind === 'plate') holdStart[lw] = { where, t: 0 };
       if (e.type === 'operation.started') started[d.op] = { t: e.t, instruments: d.instruments };
+      if (e.type === 'operation.attempt_failed' && started[d.op]) {
+        for (const iid of started[d.op].instruments) lane(iid).busy.push({ start_s: started[d.op].t, end_s: e.t, operation_id: d.op, status: 'retried' });
+        delete started[d.op];
+      }
+      if (e.type === 'instrument.failed') (lane(d.instance).down ||= []).push({ start_s: e.t, end_s: null, reason: d.reason });
+      if (e.type === 'instrument.recovered') { const open = (lane(d.instance).down || []).find((x) => x.end_s == null); if (open) open.end_s = e.t; }
       if (e.type === 'operation.completed' || e.type === 'operation.failed') {
         const st = started[d.op];
         if (st) {
@@ -730,10 +805,13 @@ export class SimulationView {
         lane(hs.where).holds.push({ start_s: hs.t, end_s: end, labware: lw });
       }
     }
-    for (const l of lanes.values()) l.utilization = end ? l.busy.reduce((sum, b) => sum + (b.end_s - b.start_s), 0) / end : 0;
+    for (const l of lanes.values()) {
+      l.utilization = end ? l.busy.reduce((sum, b) => sum + (b.end_s - b.start_s), 0) / end : 0;
+      for (const dt of l.down || []) dt.end_s ??= end;
+    }
     const groups = [...new Set(x.operations.map((o) => o.group))];
     const plan = {
-      lanes: [...lanes.values()].filter((l) => l.busy.length || l.holds.length).sort((a, b) => a.name.localeCompare(b.name)),
+      lanes: [...lanes.values()].filter((l) => l.busy.length || l.holds.length || l.down?.length).sort((a, b) => a.name.localeCompare(b.name)),
       operations, metrics: { makespan_s: end, lower_bound_s: p.latest.planned, plate_wait_s: undefined },
     };
     return h('div', { class: 'sim-gantt' },
@@ -755,14 +833,25 @@ export class SimulationView {
       return h('tr', {}, h('td', {}, m.labware), h('td', {}, `${m.mode}${m.wavelength_nm ? ` ${m.wavelength_nm} nm` : ''}`),
         h('td', { class: 'mono' }, columns.slice(0, 12).map((v) => v.toFixed(3)).join('  ')));
     });
+    const injected = this.run?.injected?.length ? this.run.injected : s.failures || [];
+    const recoveries = result.recoveries || [];
+    const byAction = recoveries.reduce((m, r) => ({ ...m, [r.action]: (m[r.action] || 0) + 1 }), {});
+    const retried = Object.entries(result.attempts || {});
+    const downtime = (result.downtime || []).reduce((sum, d) => sum + ((d.end_s ?? result.makespan_s ?? 0) - d.start_s), 0);
     return h('div', { class: 'sim-results' },
       h('div', { class: s.ok ? 'text-ok' : 'text-error' },
-        s.status === 'completed' ? (s.ok ? 'Completed: every operation ran.' : `Completed with ${failures.length} failure(s), ${skipped} skipped.`) : `Run ${s.status}.`),
+        s.status === 'completed' ? (s.ok ? `Completed: every operation ran${retried.length ? ' (after recovering)' : ''}.` : `Completed with ${failures.length} failure(s), ${skipped} skipped.`) : `Run ${s.status}.`),
       ...failures.map(([op, msg]) => h('div', { class: 'text-error' }, `${op}: ${msg}`)),
+      injected.length > 0 && h('div', { class: 'sim-injected' }, h('strong', {}, '⚡ Injected: '), injected.join(' · ')),
+      (recoveries.length > 0 || downtime > 0) && h('div', { class: 'hint' },
+        recoveries.length ? `Recovery: ${recoveries.length} decision(s) (${Object.entries(byAction).map(([a, n]) => `${a} ${n}`).join(', ')})` : '',
+        retried.length ? ` · retried ${retried.map(([op, n]) => `${op} ×${n}`).join(', ')}` : '',
+        downtime > 0 ? ` · instruments down ${clock(downtime)} in total` : ''),
       reads.length > 0 ? h('table', { class: 'sim-reads' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Plate'), h('th', {}, 'Read'), h('th', {}, 'Column means (simulated)'))), h('tbody', {}, reads)) : '',
       this.run?.scenario_id ? h('div', { class: 'hint' }, `What-if scenario “${this.run.scenario_name}”: compare it in the What-if tab; its results are not saved into the experiment.`) : '',
-      this.run?.status === 'completed' && !this.run.saved_version && !this.run.fromRecording && !this.run.scenario_id ? h('div', { class: 'button-row tight' },
+      this.run?.injected?.length && !this.run.scenario_id ? h('div', { class: 'hint' }, 'Failures were injected into this run, so its results are not saved into the experiment.') : '',
+      this.run?.status === 'completed' && !this.run.saved_version && !this.run.fromRecording && !this.run.scenario_id && !this.run.injected?.length ? h('div', { class: 'button-row tight' },
         h('button', { class: 'btn primary', onclick: () => this.save() }, 'Save results to experiment'),
         h('label', { class: 'toggle', title: 'Replace duration estimates with the simulated durations (edits operations, detaching a template protocol)' },
           h('input', { type: 'checkbox', id: 'sim-use-durations' }), ' use simulated durations for planning')) : '',

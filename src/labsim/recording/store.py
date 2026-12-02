@@ -76,6 +76,13 @@ def new_recording_id() -> str:
   return f"rec_{uuid.uuid4().hex[:10]}"
 
 
+
+def _injected(failures: Optional[Dict[str, Any]]) -> int:
+  if not failures:
+    return 0
+  rnd = failures.get("random") or {}
+  return len(failures.get("failures", [])) + (1 if rnd.get("operation_failure_rate") or rnd.get("delay_rate") else 0)
+
 class RecordingWriter:
   """Appends one session's events (and snapshots by policy) to a partial recording."""
 
@@ -107,8 +114,9 @@ class RecordingWriter:
     policy = self.config.snapshots
     due = (
       self._last_snapshot_ms is None
-      or recorded.simulation_time_ms - self._last_snapshot_ms >= policy.interval_s * 1000
       or self._events_since_snapshot >= policy.every_events
+      or (recorded.simulation_time_ms - self._last_snapshot_ms >= policy.interval_s * 1000
+          and self._events_since_snapshot >= min(policy.min_events, policy.every_events))
     )
     if due:
       self._snapshot(recorded.simulation_time_ms)
@@ -186,6 +194,7 @@ class RecordingStore:
       operations=len(experiment.get("operations", [])),
       instruments=len((layout or {}).get("instruments", [])),
       scenario_name=(config.scenario or {}).get("name"),
+      injected_failures=_injected(config.failures),
     )
     for name, data in (
       ("config.json", json.loads(config.model_dump_json())), ("experiment.json", experiment),
@@ -289,6 +298,7 @@ class RecordingStore:
       started_at=meta.started_at, duration_s=meta.duration_s, operations=meta.operations,
       instruments=meta.instruments, events=live_events, snapshots=live_snaps, format_version=version,
       size_bytes=path.stat().st_size if path.exists() else 0, sealed=sealed, scenario_name=meta.scenario_name,
+      injected_failures=meta.injected_failures,
     )
 
   def ids(self) -> List[str]:
@@ -306,7 +316,8 @@ class RecordingStore:
         continue
       if experiment_id and s.experiment_id != experiment_id:
         continue
-      if q and q not in " ".join([s.recording_id, s.name, s.description, s.experiment_name, s.lab_name or "", s.objective, s.status, s.scenario_name or ""]).lower():
+      if q and q not in " ".join([s.recording_id, s.name, s.description, s.experiment_name, s.lab_name or "", s.objective, s.status, s.scenario_name or "",
+                                 "failures" if s.injected_failures else ""]).lower():
         continue
       out.append(s)
     return sorted(out, key=lambda s: s.started_at, reverse=True)

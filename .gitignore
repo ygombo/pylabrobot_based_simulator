@@ -3,6 +3,6 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 validation.json
-runs/
+/runs/
 data/
 node_modules/

@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "id": "lab_505a00c104",
+  "name": "Cell-based assay cell",
+  "description": "Robot-arm cell: liquid handler, two incubators, centrifuge and plate reader.",
+  "workspace": {
+    "width_mm": 6000.0,
+    "depth_mm": 4500.0,
+    "height_mm": 3000.0,
+    "grid_mm": 50.0,
+    "min_clearance_mm": 50.0
+  },
+  "instruments": [
+    {
+      "id": "bench_1",
+      "definition_id": "bench_2000",
+      "name": "Front bench",
+      "pose": {
+        "x_mm": 3000.0,
+        "y_mm": 1100.0,
+        "z_mm": 0.0,
+        "rotation_deg": 0.0
+      },
+      "dimensions": null,
+      "color": null,
+      "state": "idle",
+      "available": true,
+      "configuration": {}
+    },
+    {
+      "id": "liquid_handler",
+      "definition_id": "liquid_handler_8ch",
+      "name": "Liquid handler",
+      "pose": {
+        "x_mm": 2800.0,
+        "y_mm": 1100.0,
+        "z_mm": 900.0,
+        "rotation_deg": 180.0
+      },
+      "dimensions": null,
+      "color": null,
+      "state": "idle",
+      "available": true,
+      "configuration": {}
+    },
+    {
+      "id": "plate_reader",
+      "definition_id": "plate_reader_multimode",
+      "name": "Plate reader",
+      "pose": {
+        "x_mm": 3725.0,
+        "y_mm": 1100.0,
+        "z_mm": 900.0,
+        "rotation_deg": 180.0
+      },
+      "dimensions": null,
+      "color": null,
+      "state": "idle",
+      "available": true,
+      "configuration": {}
+    },
+    {
+      "id": "robot_arm",
+      "definition_id": "robot_arm",
+      "name": "Robot arm",
+      "pose": {
+        "x_mm": 3000.0,
+        "y_mm": 2200.0,
+        "z_mm": 0.0,
+        "rotation_deg": 0.0
+      },
+      "dimensions": null,
+      "color": null,
+      "state": "idle",
+      "available": true,
+      "configuration": {}
+    },
+    {
+      "id": "incubator_1",
+      "definition_id": "incubator_co2",
+      "name": "Incubator 1",
+      "pose": {
+        "x_mm": 2200.0,
+        "y_mm": 3300.0,
+        "z_mm": 0.0,
+        "rotation_deg": 0.0
+      },
+      "dimensions": null,
+      "color": null,
+      "state": "idle",
+      "available": true,
+      "configuration": {}
+    },
+    {
+      "id": "incubator_2",
+      "definition_id": "incubator_co2",
+      "name": "Incubator 2",
+      "pose": {
+        "x_mm": 3000.0,
+        "y_mm": 3300.0,
+        "z_mm": 0.0,
+        "rotation_deg": 0.0
+      },
+      "dimensions": null,
+      "color": null,
+      "state": "idle",
+      "available": true,
+      "configuration": {}
+    },
+    {
+      "id": "cart_1",
+      "definition_id": "cart_800",
+      "name": "Cart",
+      "pose": {
+        "x_mm": 3900.0,
+        "y_mm": 3300.0,
+        "z_mm": 0.0,
+        "rotation_deg": 0.0
+      },
+      "dimensions": null,
+      "color": null,
+      "state": "idle",
+      "available": true,
+      "configuration": {}
+    },
+    {
+      "id": "centrifuge",
+      "definition_id": "plate_centrifuge",
+      "name": "Centrifuge",
+      "pose": {
+        "x_mm": 3900.0,
+        "y_mm": 3300.0,
+        "z_mm": 750.0,
+        "rotation_deg": 0.0
+      },
+      "dimensions": null,
+      "color": null,
+      "state": "idle",
+      "available": true,
+      "configuration": {}
+    }
+  ],
+  "revision": 1,
+  "created_at": "2026-12-02T09:05:13Z",
+  "updated_at": "2026-12-02T09:05:13Z"
+}

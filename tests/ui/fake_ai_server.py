@@ -15,7 +15,7 @@ from labsim.app import create_app
 
 def _out(**kw) -> AssistantOutput:
   base = dict(intent="answer", reply="", new_experiment=None, parameter_updates=[], other_changes=[],
-              missing_information=[], assumptions=[], suggested_objective=None)
+              missing_information=[], assumptions=[], suggested_objective=None, scenario=None)
   return AssistantOutput.model_validate({**base, **kw})
 
 
@@ -43,6 +43,10 @@ class KeywordBackend:
     elif "minutes" in prompt:
       out = _out(intent="modify_experiment", reply="Incubation set to 10 minutes.",
                  parameter_updates=[_value("incubation_min", 10, "10 minutes")])
+    elif "what if" in prompt:
+      out = _out(intent="propose_scenario", reply="Here is a scenario with a second heater-shaker, planned on a copy of the lab.",
+                 scenario={"name": "Second heater-shaker (assistant)", "rationale": "The heater-shaker is the bottleneck.",
+                           "variation_json": json.dumps({"add_instruments": [{"copy_of": "heater_shaker"}]})})
     elif "bottleneck" in prompt:
       out = _out(intent="answer", reply="The heater-shaker is the busiest instrument.", suggested_objective="balance")
     else:

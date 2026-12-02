@@ -87,7 +87,11 @@ def _child(conn: Any, queue: Any, payload: Dict[str, Any]) -> None:
   from labsim.ir.models import Experiment
   from labsim.twin.models import InstrumentDefinition, LabLayout
 
+  from labsim.failures import FailurePlan
   experiment = Experiment.model_validate(payload["experiment"])
+  failures = FailurePlan.model_validate(payload["failures"]) if payload.get("failures") else None
+  from labsim.planning import Plan
+  predicted = Plan.model_validate(payload["plan"]) if payload.get("plan") else None
   layout = LabLayout.model_validate(payload["layout"]) if payload.get("layout") else None
   definitions = {d["id"]: InstrumentDefinition.model_validate(d) for d in payload["definitions"]}
 
@@ -98,7 +102,7 @@ def _child(conn: Any, queue: Any, payload: Dict[str, Any]) -> None:
     result = asyncio.run(execute(
       experiment, layout, definitions, sink, payload.get("objective", "makespan"), payload.get("allocation"),
       payload.get("seed", 0), make_pacer=lambda emit: Pacer(conn, emit, payload.get("speed")),
-      speed=payload.get("speed"),
+      speed=payload.get("speed"), failures=failures, predicted=predicted,
     ))
     queue.put({"kind": "result", "result": result.to_dict()})
   except Exception as e:
@@ -123,6 +127,8 @@ class RunInfo(BaseModel):
   recording_id: Optional[str] = Field(default=None, description="The session's recording (labsim.recording)")
   scenario_id: Optional[str] = Field(default=None, description="What-if scenario simulated (labsim.whatif), if any")
   scenario_name: Optional[str] = None
+  injected: List[str] = Field(default_factory=list, description="Failures injected (labsim.failures), described")
+  recovery: List[str] = Field(default_factory=list, description="The recovery policy of the run, described")
 
 
 class Run:
@@ -205,18 +211,30 @@ class RunManager:
   def start(self, experiment: Dict[str, Any], layout: Optional[Dict[str, Any]], definitions: List[Dict[str, Any]],
             objective: str, allocation: Optional[str], seed: int, speed: Optional[float],
             workflow: Optional[Dict[str, Any]] = None, plan: Optional[Dict[str, Any]] = None,
-            scenario: Optional[Dict[str, Any]] = None) -> Run:
+            scenario: Optional[Dict[str, Any]] = None, failures: Optional[Dict[str, Any]] = None) -> Run:
     """Start a recorded session. `scenario` ({id, name, variation}) marks a what-if run: the
-    experiment and layout passed are the scenario's copies, never the stored ones."""
+    experiment and layout passed are the scenario's copies, never the stored ones. `failures` is
+    a failure plan (labsim.failures) to inject; it is recorded with the run."""
+    from labsim.failures import FailurePlan, describe_plan, describe_recovery
     from labsim.recording import RecordingConfig
+    injected: List[str] = []
+    recovery: List[str] = []
+    if failures:
+      failure_plan = FailurePlan.model_validate(failures)
+      failures = json.loads(failure_plan.model_dump_json()) if (failure_plan.injects() or failure_plan.recovers()) else None
+      names = {i["id"]: i.get("name", i["id"]) for i in (layout or {}).get("instruments", [])}
+      names.update({r["id"]: r.get("name", r["id"]) for r in experiment.get("resources", [])})
+      injected = describe_plan(failure_plan, names) if failure_plan.injects() else []
+      recovery = describe_recovery(failure_plan.recovery) if failures else []
     run_id = f"run_{uuid.uuid4().hex[:10]}"
     writer = self.recordings.begin(run_id, experiment, layout, definitions, workflow, plan,
                                    RecordingConfig(objective=objective, allocation=allocation, seed=seed, speed=speed,
-                                                   scenario=scenario))
+                                                   scenario=scenario, failures=failures or None))
     info = RunInfo(id=run_id, experiment_id=experiment["id"], version=experiment["version"],
                    lab_id=experiment.get("lab_id"), objective=objective, allocation=allocation, seed=seed,
                    speed=speed, created_at=datetime.now(timezone.utc), recording_id=writer.metadata.recording_id,
-                   scenario_id=(scenario or {}).get("id"), scenario_name=(scenario or {}).get("name"))
+                   scenario_id=(scenario or {}).get("id"), scenario_name=(scenario or {}).get("name"),
+                   injected=injected, recovery=recovery)
     run = Run(info, self.dir / run_id)
     run.writer = writer
     run.dir.mkdir(parents=True)
@@ -224,7 +242,7 @@ class RunManager:
     parent_conn, child_conn = self.ctx.Pipe()
     queue = self.ctx.Queue()
     payload = {"experiment": experiment, "layout": layout, "definitions": definitions, "objective": objective,
-               "allocation": allocation, "seed": seed, "speed": speed}
+               "allocation": allocation, "seed": seed, "speed": speed, "failures": failures or None, "plan": plan}
     run.process = self.ctx.Process(target=_child, args=(child_conn, queue, payload), daemon=True)
     run.process.start()
     run.conn = parent_conn

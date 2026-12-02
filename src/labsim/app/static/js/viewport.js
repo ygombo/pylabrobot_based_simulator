@@ -33,6 +33,7 @@ export class Viewport {
     this.issueSeverity = new Map(); // instance id -> 'error' | 'warning'
     this.highlighted = new Set(); // instruments used by the selected operation or role
     this.simBusy = new Map(); // instance id -> operation text, while a simulation frame is shown
+    this.simDown = new Map(); // instance id -> fault, while a simulated instrument is down (labsim.failures)
     this.simLabware = new Map(); // labware id -> { group, size }
     this.simFrame = null;
     this.readOnly = null; // { model, onPick } while a recording is played back
@@ -281,20 +282,23 @@ export class Viewport {
       // Errors stay visible when selected; selection also tints the body.
       const highlighted = this.highlighted.has(id);
       const busy = this.simBusy.has(id);
-      const color = severity === 'error' ? COLORS.error
+      const down = this.simDown.has(id);
+      const color = severity === 'error' || down ? COLORS.error
         : selected.has(id) ? COLORS.selected
         : highlighted || busy ? COLORS.measure
         : severity === 'warning' ? COLORS.warning : COLORS.edge;
       edges.material.color.setHex(color);
-      mesh.material.emissive.setHex(severity === 'error' ? 0x550000 : busy ? 0x0e6a8f : highlighted ? 0x0c4a66 : selected.has(id) ? 0x1d2a3d : 0x000000);
+      mesh.material.emissive.setHex(severity === 'error' || down ? 0x550000 : busy ? 0x0e6a8f : highlighted ? 0x0c4a66 : selected.has(id) ? 0x1d2a3d : 0x000000);
       if (!busy) mesh.material.emissiveIntensity = 1;
       label.element.classList.toggle('highlighted', highlighted);
       label.element.classList.toggle('sim-busy', busy);
+      label.element.classList.toggle('sim-down', down);
       const name = this.model.instance(id)?.name || id;
-      label.element.textContent = busy ? `${name} · ${this.simBusy.get(id)}` : name;
+      label.element.textContent = down ? `${name} · down${this.simDown.get(id) ? ` (${this.simDown.get(id)})` : ''}`
+        : busy ? `${name} · ${this.simBusy.get(id)}` : name;
       label.element.classList.toggle('selected', selected.has(id));
       label.element.classList.toggle('has-error', severity === 'error');
-      label.visible = this.showLabels || selected.has(id) || highlighted || busy;
+      label.visible = this.showLabels || selected.has(id) || highlighted || busy || down;
     }
   }
 
@@ -612,11 +616,15 @@ export class Viewport {
     this.simFrame = frame;
     const { state, moves } = frame;
     const busy = new Map();
+    const down = new Map();
     for (const [id, inst] of Object.entries(state.instruments)) {
       if (inst.state === 'busy' && this.objects.has(id)) busy.set(id, frame.describe(inst.op));
+      if (inst.state === 'down' && this.objects.has(id)) down.set(id, inst.fault || '');
     }
-    const changed = busy.size !== this.simBusy.size || [...busy].some(([k, v]) => this.simBusy.get(k) !== v);
+    const differs = (a, b) => a.size !== b.size || [...a].some(([k, v]) => b.get(k) !== v);
+    const changed = differs(busy, this.simBusy) || differs(down, this.simDown);
     this.simBusy = busy;
+    this.simDown = down;
     if (changed) this.refreshHighlights();
 
     const moving = new Map(moves.map((m) => [m.labware, m]));
@@ -661,8 +669,9 @@ export class Viewport {
       visual.group.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
     }
     this.simLabware.clear();
-    if (this.simBusy.size) {
+    if (this.simBusy.size || this.simDown.size) {
       this.simBusy = new Map();
+      this.simDown = new Map();
       this.refreshHighlights();
     }
   }

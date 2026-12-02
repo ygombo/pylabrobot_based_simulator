@@ -341,6 +341,11 @@ const assistant = new AssistantPanel($('#assistant'), experiments, editor, {
     if (index >= 0) experiments.selectedPlan = index;
     showTab('bottom', 'schedule');
   },
+  onScenario: async (scenarioId) => {
+    whatIf.selected = scenarioId;
+    whatIf.stale = true;
+    showTab('bottom', 'whatif');
+  },
 });
 window.labsim.assistant = assistant;
 const player = new SimPlayer();

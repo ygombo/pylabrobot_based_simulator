@@ -1,0 +1,1067 @@
+{
+  "schema_version": 1,
+  "id": "exp_7ec0372ba8",
+  "name": "Fluorescence assay, 24 h incubation",
+  "description": "Media and reagent into 96-well plates, long CO2 incubation, fluorescence read.",
+  "objective": "Measure fluorescence after reagent incubation",
+  "version": 1,
+  "status": "draft",
+  "created_at": "2026-12-02T09:05:13Z",
+  "updated_at": "2026-12-02T09:05:13Z",
+  "lab_id": "lab_505a00c104",
+  "protocol": {
+    "name": "Fluorescence assay with incubation",
+    "version": "1",
+    "template": "fluorescence_incubation_assay",
+    "detached": false,
+    "parameters": [
+      {
+        "name": "plates",
+        "value": 2,
+        "unit": null,
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "columns",
+        "value": 12,
+        "unit": null,
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "media_volume_ul",
+        "value": 200.0,
+        "unit": "uL",
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "reagent_volume_ul",
+        "value": 50.0,
+        "unit": "uL",
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "temperature_c",
+        "value": 37.0,
+        "unit": "C",
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "incubation_h",
+        "value": 24.0,
+        "unit": "h",
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "co2_percent",
+        "value": 5.0,
+        "unit": "%",
+        "source": "assumption",
+        "note": "usual for mammalian cell culture; not stated in the request"
+      },
+      {
+        "name": "excitation_nm",
+        "value": null,
+        "unit": "nm",
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "emission_nm",
+        "value": null,
+        "unit": "nm",
+        "source": "default",
+        "note": ""
+      }
+    ],
+    "procedure": [
+      "For each of 2 plate(s), columns 1-12: add 200 uL media, then 50 uL reagent with fresh tips per column.",
+      "Incubate at 37 C, 5% CO2 for 24 h.",
+      "Read fluorescence (Ex/Em not set), then return the plate."
+    ],
+    "assumptions": [
+      "Plates start empty; seeding cells is not part of this protocol. Add a step if the assay needs it.",
+      "Fresh tips for every reagent column so the reagent reservoir is not contaminated.",
+      "Dead volume: 10 mL media, 1 mL reagent per reservoir well."
+    ],
+    "validation_status": "unvalidated"
+  },
+  "instruments": [
+    {
+      "id": "liquid_handler",
+      "name": "Liquid handler",
+      "capabilities": [
+        "pipetting"
+      ],
+      "assigned_instance": "liquid_handler",
+      "assignment_source": "default",
+      "notes": ""
+    },
+    {
+      "id": "plate_mover",
+      "name": "Plate mover",
+      "capabilities": [
+        "plate_transport"
+      ],
+      "assigned_instance": "robot_arm",
+      "assignment_source": "default",
+      "notes": ""
+    },
+    {
+      "id": "incubator",
+      "name": "CO2 incubator",
+      "capabilities": [
+        "incubation"
+      ],
+      "assigned_instance": "incubator_1",
+      "assignment_source": "default",
+      "notes": ""
+    },
+    {
+      "id": "reader",
+      "name": "Fluorescence reader",
+      "capabilities": [
+        "fluorescence"
+      ],
+      "assigned_instance": "plate_reader",
+      "assignment_source": "default",
+      "notes": ""
+    }
+  ],
+  "resources": [
+    {
+      "id": "media_reservoir",
+      "name": "Media reservoir",
+      "kind": "reservoir",
+      "labware_type": "agenbio_1_troughplate_190mL_Fl",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "media",
+      "name": "Culture media",
+      "kind": "reagent",
+      "labware_type": null,
+      "location": null,
+      "container": {
+        "labware": "media_reservoir",
+        "wells": "A1"
+      },
+      "volume_ul_per_well": 48400.0,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "reagent_reservoir",
+      "name": "Reagent reservoir",
+      "kind": "reservoir",
+      "labware_type": "celltreat_12_troughplate_15mL_Vb",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "reagent",
+      "name": "Assay reagent",
+      "kind": "reagent",
+      "labware_type": null,
+      "location": null,
+      "container": {
+        "labware": "reagent_reservoir",
+        "wells": "A1:A2"
+      },
+      "volume_ul_per_well": 5800.0,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "media_tips",
+      "name": "Tips 1000 uL (media)",
+      "kind": "tip_rack",
+      "labware_type": "hamilton_96_tiprack_1000uL_filter",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "assay1",
+      "name": "Assay plate 1",
+      "kind": "plate",
+      "labware_type": "cor_96_wellplate_360uL_Fb",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "reagent_tips1",
+      "name": "Tips 300 uL (reagent, plate 1)",
+      "kind": "tip_rack",
+      "labware_type": "hamilton_96_tiprack_300uL_filter",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "assay2",
+      "name": "Assay plate 2",
+      "kind": "plate",
+      "labware_type": "cor_96_wellplate_360uL_Fb",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "reagent_tips2",
+      "name": "Tips 300 uL (reagent, plate 2)",
+      "kind": "tip_rack",
+      "labware_type": "hamilton_96_tiprack_300uL_filter",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    }
+  ],
+  "operations": [
+    {
+      "id": "p1_add_media",
+      "type": "transfer",
+      "description": "Add 200 uL media",
+      "instrument": "liquid_handler",
+      "requirements": [],
+      "parameters": {
+        "source": {
+          "labware": "media_reservoir",
+          "wells": "A1"
+        },
+        "steps": [
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A1:H1"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A2:H2"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A3:H3"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A4:H4"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A5:H5"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A6:H6"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A7:H7"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A8:H8"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A9:H9"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A10:H10"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A11:H11"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A12:H12"
+            },
+            "volume_ul": 200.0
+          }
+        ],
+        "tips": {
+          "labware": "media_tips",
+          "wells": "A1:H1"
+        },
+        "change_tips": "never",
+        "liquid": "media"
+      },
+      "inputs": [
+        "media_reservoir",
+        "media_tips"
+      ],
+      "outputs": [
+        "assay1"
+      ],
+      "dependencies": [],
+      "estimated_duration_s": 143.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_add_reagent",
+      "type": "transfer",
+      "description": "Add 50 uL reagent, fresh tips per column",
+      "instrument": "liquid_handler",
+      "requirements": [],
+      "parameters": {
+        "source": {
+          "labware": "reagent_reservoir",
+          "wells": "A1"
+        },
+        "steps": [
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A1:H1"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A2:H2"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A3:H3"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A4:H4"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A5:H5"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A6:H6"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A7:H7"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A8:H8"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A9:H9"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A10:H10"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A11:H11"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A12:H12"
+            },
+            "volume_ul": 50.0
+          }
+        ],
+        "tips": {
+          "labware": "reagent_tips1",
+          "wells": "A1:H12"
+        },
+        "change_tips": "per_step",
+        "liquid": "reagent"
+      },
+      "inputs": [
+        "reagent_reservoir",
+        "reagent_tips1"
+      ],
+      "outputs": [
+        "assay1"
+      ],
+      "dependencies": [
+        "p1_add_media"
+      ],
+      "estimated_duration_s": 228.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_load_incubator",
+      "type": "move_labware",
+      "description": "Move plate into the incubator",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "destination": "incubator"
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p1_add_reagent"
+      ],
+      "estimated_duration_s": 38.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_incubate",
+      "type": "incubate",
+      "description": "Incubate 37 C, 5% CO2, 24 h",
+      "instrument": "incubator",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "duration_s": 86400.0,
+        "temperature_c": 37.0,
+        "co2_percent": 5.0
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [
+        "assay1"
+      ],
+      "dependencies": [
+        "p1_load_incubator"
+      ],
+      "estimated_duration_s": 86400.0,
+      "duration_source": "user",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {
+        "co2_percent": "assumption"
+      }
+    },
+    {
+      "id": "p1_move_to_reader",
+      "type": "move_labware",
+      "description": "Move plate to the reader",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "destination": "reader"
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p1_incubate"
+      ],
+      "estimated_duration_s": 38.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_read",
+      "type": "detect",
+      "description": "Read fluorescence",
+      "instrument": "reader",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "mode": "fluorescence"
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p1_move_to_reader"
+      ],
+      "estimated_duration_s": 53.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_return",
+      "type": "move_labware",
+      "description": "Return plate",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "destination": "home"
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p1_read"
+      ],
+      "estimated_duration_s": 18.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_add_media",
+      "type": "transfer",
+      "description": "Add 200 uL media",
+      "instrument": "liquid_handler",
+      "requirements": [],
+      "parameters": {
+        "source": {
+          "labware": "media_reservoir",
+          "wells": "A1"
+        },
+        "steps": [
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A1:H1"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A2:H2"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A3:H3"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A4:H4"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A5:H5"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A6:H6"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A7:H7"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A8:H8"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A9:H9"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A10:H10"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A11:H11"
+            },
+            "volume_ul": 200.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A12:H12"
+            },
+            "volume_ul": 200.0
+          }
+        ],
+        "tips": {
+          "labware": "media_tips",
+          "wells": "A2:H2"
+        },
+        "change_tips": "never",
+        "liquid": "media"
+      },
+      "inputs": [
+        "media_reservoir",
+        "media_tips"
+      ],
+      "outputs": [
+        "assay2"
+      ],
+      "dependencies": [],
+      "estimated_duration_s": 143.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_add_reagent",
+      "type": "transfer",
+      "description": "Add 50 uL reagent, fresh tips per column",
+      "instrument": "liquid_handler",
+      "requirements": [],
+      "parameters": {
+        "source": {
+          "labware": "reagent_reservoir",
+          "wells": "A2"
+        },
+        "steps": [
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A1:H1"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A2:H2"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A3:H3"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A4:H4"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A5:H5"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A6:H6"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A7:H7"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A8:H8"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A9:H9"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A10:H10"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A11:H11"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A12:H12"
+            },
+            "volume_ul": 50.0
+          }
+        ],
+        "tips": {
+          "labware": "reagent_tips2",
+          "wells": "A1:H12"
+        },
+        "change_tips": "per_step",
+        "liquid": "reagent"
+      },
+      "inputs": [
+        "reagent_reservoir",
+        "reagent_tips2"
+      ],
+      "outputs": [
+        "assay2"
+      ],
+      "dependencies": [
+        "p2_add_media"
+      ],
+      "estimated_duration_s": 228.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_load_incubator",
+      "type": "move_labware",
+      "description": "Move plate into the incubator",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "destination": "incubator"
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p2_add_reagent"
+      ],
+      "estimated_duration_s": 38.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_incubate",
+      "type": "incubate",
+      "description": "Incubate 37 C, 5% CO2, 24 h",
+      "instrument": "incubator",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "duration_s": 86400.0,
+        "temperature_c": 37.0,
+        "co2_percent": 5.0
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [
+        "assay2"
+      ],
+      "dependencies": [
+        "p2_load_incubator"
+      ],
+      "estimated_duration_s": 86400.0,
+      "duration_source": "user",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {
+        "co2_percent": "assumption"
+      }
+    },
+    {
+      "id": "p2_move_to_reader",
+      "type": "move_labware",
+      "description": "Move plate to the reader",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "destination": "reader"
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p2_incubate"
+      ],
+      "estimated_duration_s": 38.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_read",
+      "type": "detect",
+      "description": "Read fluorescence",
+      "instrument": "reader",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "mode": "fluorescence"
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p2_move_to_reader"
+      ],
+      "estimated_duration_s": 53.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_return",
+      "type": "move_labware",
+      "description": "Return plate",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "destination": "home"
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p2_read"
+      ],
+      "estimated_duration_s": 18.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    }
+  ],
+  "schedule": null,
+  "results": {
+    "outputs": [],
+    "errors": [],
+    "warnings": [],
+    "recording_id": null
+  }
+}

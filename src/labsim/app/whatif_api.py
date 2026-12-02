@@ -22,9 +22,11 @@ from labsim.whatif import (
   ScenarioStore,
   Suggestions,
   Variation,
+  attach_simulation_deltas,
   compare_scenarios,
   derive,
   new_scenario_id,
+  SimulatedSummary,
   simulated_summary,
   suggest,
 )
@@ -69,7 +71,8 @@ def build_router(scenarios: ScenarioStore, runs: RunManager, twin: TwinStore, st
   def simulated(experiment_id: str, version: int, result) -> Optional[SimulatedSummary]:
     """The latest finished simulation of a scenario (or of the baseline, with its objective)."""
     finished = [r for r in runs.list(experiment_id) if r.version == version and r.scenario_id == result.scenario_id
-                and r.status != "running" and (result.scenario_id is not None or r.objective == result.objective)]
+                and r.status != "running"
+                and (result.scenario_id is not None or (r.objective == result.objective and not r.injected))]
     return simulated_summary(finished[-1], result.plan) if finished else None
 
   @router.get("/scenarios", response_model=List[Scenario])
@@ -121,7 +124,7 @@ def build_router(scenarios: ScenarioStore, runs: RunManager, twin: TwinStore, st
       raise HTTPException(422, f"cannot plan the experiment: {e}") from None
     for r in [result.baseline] + result.scenarios:
       r.simulated = simulated(experiment_id, experiment.version, r)
-    return result
+    return attach_simulation_deltas(result)
 
   @router.post("/whatif/suggest", response_model=Suggestions)
   def suggestions(experiment_id: str, request: SuggestRequest) -> Suggestions:
@@ -160,6 +163,7 @@ def build_router(scenarios: ScenarioStore, runs: RunManager, twin: TwinStore, st
       request.speed, workflow=json.loads(workflow.model_dump_json()), plan=json.loads(predicted.model_dump_json()),
       scenario={"id": scenario.id, "name": scenario.name, "variation": json.loads(scenario.variation.model_dump_json()),
                 "changes": d.changes},
+      failures=json.loads(d.failures.model_dump_json()) if d.failures is not None else None,
     )
     return run.info
 

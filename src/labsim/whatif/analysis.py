@@ -76,6 +76,13 @@ class SimulatedSummary(BaseModel):
   version: int
   vs_plan_s: Optional[float] = Field(default=None, description="Simulated minus planned makespan")
   overruns: List[Overrun] = Field(default_factory=list, description="Operations that took clearly longer than planned, worst first")
+  vs_baseline_s: Optional[float] = Field(default=None, description="Simulated minus the baseline's simulated makespan")
+  injected: List[str] = Field(default_factory=list, description="Failures injected into the run")
+  failed: int = 0
+  skipped: int = 0
+  retried: int = Field(default=0, description="Operations that needed more than one attempt")
+  recoveries: Dict[str, int] = Field(default_factory=dict, description="Recovery decisions by action")
+  downtime_s: float = 0.0
 
 
 def simulated_summary(run, p: Optional[Plan]) -> SimulatedSummary:
@@ -83,7 +90,14 @@ def simulated_summary(run, p: Optional[Plan]) -> SimulatedSummary:
   result = run.result or {}
   makespan = result.get("makespan_s")
   out = SimulatedSummary(run_id=run.id, recording_id=run.recording_id, status=run.status, ok=result.get("ok"),
-                         makespan_s=makespan, version=run.version)
+                         makespan_s=makespan, version=run.version, injected=list(getattr(run, "injected", []) or []),
+                         failed=len([k for k in result.get("failures") or {} if k != "_engine"]),
+                         skipped=len(result.get("skipped") or {}), retried=len(result.get("attempts") or {}))
+  for r in result.get("recoveries") or []:
+    out.recoveries[r.get("action", "?")] = out.recoveries.get(r.get("action", "?"), 0) + 1
+  end = makespan or 0.0
+  out.downtime_s = round(sum((d["end_s"] if d.get("end_s") is not None else end) - d["start_s"]
+                             for d in result.get("downtime") or []), 6)
   if p is not None and p.complete and makespan is not None:
     out.vs_plan_s = round(makespan - p.metrics.makespan_s, 6)
     planned = {o.operation_id: o.end_s - o.start_s for o in p.operations}
@@ -117,6 +131,7 @@ class ScenarioResult(BaseModel):
   delta_s: Optional[float] = Field(default=None, description="Makespan minus the baseline's")
   delta_ratio: Optional[float] = None
   simulated: Optional[SimulatedSummary] = None
+  failures: List[str] = Field(default_factory=list, description="Failures injected when simulated (not planned)")
 
 
 def _fmt(t: float) -> str:
@@ -231,4 +246,6 @@ def evaluate(derived: Derived, definitions: Mapping[str, InstrumentDefinition], 
     makespan_s=p.metrics.makespan_s if p.complete else None, lower_bound_s=p.metrics.lower_bound_s,
     total_wait_s=p.metrics.total_wait_s, mean_utilization=p.metrics.mean_utilization,
     lanes=lanes, bottleneck=bottleneck, plan=p,
+    failures=[c for c in derived.changes if c.startswith("failure: ") or c.startswith("recovery: ")]
+    if derived.failures is not None and derived.failures.injects() else [],
   )

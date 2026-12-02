@@ -1,0 +1,45 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: pip install -e ".[dev]"
+      # Unit, golden, compatibility (data written by Milestones 8 and 10), integration and
+      # performance-guard tests.
+      - run: python -m pytest -q
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: pip install -e ".[dev]"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci
+        working-directory: tests/ui
+      # Headless Chrome (preinstalled on GitHub's Ubuntu runners) through the whole workspace,
+      # with a scripted assistant: no API calls, no credentials.
+      - run: npm test
+        working-directory: tests/ui
+        env:
+          LABSIM_PYTHON: python
+          CHROME: /usr/bin/google-chrome
+          OUT: ${{ runner.temp }}/screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/screenshots

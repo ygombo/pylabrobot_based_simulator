@@ -150,11 +150,12 @@ export function renderGantt(plan, opts) {
   const totalH = AXIS_H + lanes.length * LANE_H + 14;
   const svg = s('svg', { class: 'gantt', width: totalW, height: totalH });
 
-  const bar = (op, start, end, y, height) => {
+  const bar = (op, start, end, y, height, status) => {
     if (!op) return null;
     const w = Math.max(2, (end - start) * pps);
-    const g = s('g', { class: `gantt-bar ${op.operation_id === selectedOp ? 'selected' : ''} ${op.status || ''}`, 'data-op': op.operation_id },
-      s('title', {}, `${op.operation_id} · ${op.description}\n${clock(start)}–${clock(end)} (${fmtDuration(end - start)})${op.explanation ? `\n${op.explanation}` : ''}`),
+    const retried = status === 'retried';
+    const g = s('g', { class: `gantt-bar ${op.operation_id === selectedOp ? 'selected' : ''} ${retried ? 'retried' : op.status || ''}`, 'data-op': op.operation_id },
+      s('title', {}, `${op.operation_id} · ${op.description}\n${clock(start)}–${clock(end)} (${fmtDuration(end - start)})${retried ? '\nattempt failed; tried again' : op.explanation ? `\n${op.explanation}` : ''}`),
       s('rect', { x: X(start), y, width: w, height, rx: 2, fill: groupColor(op.group) }),
       w > 60 && height > 12 && s('text', { x: X(start) + 4, y: y + height / 2 + 4, class: 'bar-text' },
         (op.description || op.operation_id).slice(0, Math.floor(w / 6.2))));
@@ -196,7 +197,11 @@ export function renderGantt(plan, opts) {
         return r;
       });
       const barH = (LANE_H - 12) / Math.max(1, rowsEnd.length);
-      l.busy.forEach((b, i) => svg.append(bar(byOp.get(b.operation_id), b.start_s, b.end_s, y + 6 + rowOf[i] * barH, barH)));
+      for (const d of l.down || []) {
+        svg.append(s('rect', { x: X(d.start_s), y: y + 1, width: Math.max(2, (d.end_s - d.start_s) * pps), height: LANE_H - 2, class: 'down' },
+          s('title', {}, `${l.name} down ${clock(d.start_s)}–${clock(d.end_s)}${d.reason ? `: ${d.reason}` : ''}`)));
+      }
+      l.busy.forEach((b, i) => svg.append(bar(byOp.get(b.operation_id), b.start_s, b.end_s, y + 6 + rowOf[i] * barH, barH, b.status)));
     } else {
       const wait = plan.metrics.plate_wait_s?.[row.group];
       labels.append(h('div', { class: 'gantt-label plate', style: `top:${y}px;height:${LANE_H}px` },

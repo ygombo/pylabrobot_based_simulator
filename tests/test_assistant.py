@@ -28,7 +28,7 @@ SPEC_PROMPT = ("I want to perform a fluorescence assay using two 96-well plates.
 
 def output(**kw) -> AssistantOutput:
   base = dict(intent="answer", reply="ok", new_experiment=None, parameter_updates=[], other_changes=[],
-              missing_information=[], assumptions=[], suggested_objective=None)
+              missing_information=[], assumptions=[], suggested_objective=None, scenario=None)
   return AssistantOutput.model_validate({**base, **kw})
 
 
@@ -178,7 +178,9 @@ class TestContext(AssistantCase):
     self.assertEqual((p.kind, p.status, p.suggested_objective), ("answer", "answered", "balance"))
     user = backend.calls[0][1]
     self.assertIn("Planner results", user)
-    self.assertIn("bottleneck heater_shaker", user)
+    self.assertIn("busiest instrument heater_shaker", user)
+    self.assertIn("Bottleneck: Heater-shaker limits the plan", user)  # from the critical chain (labsim.whatif)
+    self.assertIn("Critical chain: preheat", user)
     self.assertIn("Which instrument is the bottleneck?", user)
 
   def test_system_prompt_is_stable_and_stateless(self):
@@ -190,6 +192,75 @@ class TestContext(AssistantCase):
     self.assertNotIn(self.absorbance.id, backend.calls[0][0])
     self.assertIn("hello", backend.calls[1][1])  # conversation history of the experiment...
     self.assertNotIn("hello again", backend.calls[0][1])
+
+
+class TestScenarios(AssistantCase):
+  """The assistant proposes what-if scenarios; the app validates and plans them like the user's
+  own, and stores one only when the user accepts it. Nothing is simulated or changed."""
+
+  def setUp(self):
+    super().setUp()
+    from labsim.whatif import ScenarioStore
+    self.scenarios = ScenarioStore(Path(self.tmp.name))
+
+  def assistant(self, *outputs):
+    assistant, backend = super().assistant(*outputs)
+    assistant.scenarios = self.scenarios
+    return assistant, backend
+
+  def scenario(self, variation, name="Second shaker"):
+    import json
+    return output(intent="propose_scenario", reply="A scenario.",
+                  scenario={"name": name, "rationale": "the shaker is the bottleneck", "variation_json": json.dumps(variation)})
+
+  def test_a_scenario_is_planned_then_kept(self):
+    assistant, backend = self.assistant(self.scenario({"add_instruments": [{"copy_of": "heater_shaker"}]}))
+    p = assistant.propose("What if we had a second heater-shaker?", self.absorbance.id)
+    self.assertEqual((p.kind, p.status), ("scenario", "pending"))
+    self.assertLess(p.scenario["makespan_s"], p.scenario["baseline_s"])
+    self.assertIn("+ another Heater-shaker", p.change_summaries)
+    self.assertTrue(p.scenario["issues"])  # the preheat warning (setup_not_repeated)
+    self.assertEqual(self.scenarios.list(self.absorbance.id), [])
+    applied, experiment = assistant.apply(p.id)
+    kept = self.scenarios.list(self.absorbance.id)
+    self.assertEqual([(s.id, s.source, s.name) for s in kept], [(applied.applied_scenario_id, "ai", "Second shaker")])
+    self.assertEqual(kept[0].rationale, "the shaker is the bottleneck")
+    self.assertEqual(experiment.version, self.absorbance.version)  # the experiment is unchanged
+    self.assertEqual(len(self.store.history(self.absorbance.id)), 1)
+    with self.assertRaises(Conflict):
+      assistant.apply(p.id)
+
+  def test_an_unusable_scenario_is_retried_then_fails(self):
+    assistant, backend = self.assistant(self.scenario({"remove_instruments": ["nope"]}),
+                                        self.scenario({"objective": "fastest"}))
+    p = assistant.propose("What if the shaker broke?", self.absorbance.id)
+    self.assertEqual(p.status, "failed")
+    self.assertIn("'nope' is not an instrument", p.errors[0])
+    self.assertIn("unknown objective", p.errors[1])
+    self.assertIn("Your previous proposal could not be used", backend.calls[1][1])
+    self.assertEqual(self.scenarios.list(self.absorbance.id), [])
+
+  def test_failure_scenarios_and_context(self):
+    assistant, backend = self.assistant(self.scenario({"failures": {"failures": [
+      {"kind": "instrument", "instance": "heater_shaker", "at_s": 700, "duration_s": 600}], "recovery": {"retries": 1}}},
+      name="Shaker fails"))
+    p = assistant.propose("What if the heater-shaker fails for 10 minutes?", self.absorbance.id)
+    self.assertEqual(p.kind, "scenario")
+    self.assertEqual(p.scenario["makespan_s"], p.scenario["baseline_s"])  # plans never include failures
+    self.assertTrue(any(f.startswith("failure: Heater-shaker down") for f in p.scenario["failures"]))
+    system = backend.calls[0][0]
+    self.assertIn("propose_scenario", system)
+    self.assertIn('"kind": "instrument"', system)
+    assistant.apply(p.id)
+    assistant2, backend2 = self.assistant(output(intent="answer", reply="ok"))
+    assistant2.propose("What scenarios do we have?", self.absorbance.id)
+    self.assertIn("Shaker fails [ai]", backend2.calls[0][1])
+
+  def test_a_scenario_needs_an_experiment(self):
+    assistant, _ = self.assistant(self.scenario({"objective": "fifo"}), self.scenario({"objective": "fifo"}))
+    p = assistant.propose("What if we used FIFO?")
+    self.assertEqual(p.status, "failed")
+    self.assertIn("no experiment is selected", p.errors[0])
 
 
 class FakeClient:

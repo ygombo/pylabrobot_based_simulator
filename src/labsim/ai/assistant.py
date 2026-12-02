@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from labsim.ai.backend import Backend, BackendError, Completion
-from labsim.ai.context import experiment_text, system_prompt, user_message
+from labsim.ai.context import experiment_text, system_prompt, user_message, whatif_text
 from labsim.ai.schema import AssistantOutput, ValueSpec
 from labsim.ir import service
 from labsim.ir.changes import ApplyContext, ChangeRejected, DiffEntry, apply_changes, summarize
@@ -51,7 +51,7 @@ class Proposal(BaseModel):
   id: str
   created_at: datetime
   status: Literal["pending", "applied", "rejected", "answered", "failed"]
-  kind: Literal["create", "modify", "answer"]
+  kind: Literal["create", "modify", "scenario", "answer"]
   prompt: str
   experiment_id: Optional[str] = None
   base_version: Optional[int] = None
@@ -72,6 +72,8 @@ class Proposal(BaseModel):
   attempts: int = 0
   model: Optional[str] = None
   usage: Dict[str, int] = Field(default_factory=dict)
+  scenario: Optional[Dict[str, Any]] = Field(default=None, description="A proposed what-if scenario and its planned result")
+  applied_scenario_id: Optional[str] = None
   applied_experiment_id: Optional[str] = None
   applied_version: Optional[int] = None
 
@@ -142,6 +144,10 @@ class Assistant:
     self.experiments = experiments
     self.proposals = proposals
     self.disabled_reason = disabled_reason if backend is None else None
+    # Set by the app: what-if scenarios (proposed scenarios are stored there on acceptance) and
+    # simulation runs (their outcomes are part of the context).
+    self.scenarios: Any = None
+    self.runs: Any = None
 
   @property
   def enabled(self) -> bool:
@@ -166,10 +172,29 @@ class Assistant:
       except ValueError:
         pass  # inconsistent IR: validation already says why
       section = experiment_text(experiment, report, workflow, comparison)
+      analysis = self._whatif(experiment, layout, defs)
+      if analysis:
+        section += "\n" + analysis
     history = [{"prompt": p.prompt, "reply": p.reply}
                for p in self.proposals.list(experiment.id if experiment else None)
                if experiment is not None and p.status != "failed"]
     return user_message(prompt, labs, definitions, lab_id, section, history, feedback)
+
+  def _whatif(self, experiment: Experiment, layout: Any, defs: Any) -> Optional[str]:
+    from labsim.whatif import compare_scenarios
+    stored = self.scenarios.list(experiment.id) if self.scenarios is not None else []
+    try:
+      comparison = compare_scenarios(experiment, layout, defs or {}, stored)
+    except (ValueError, ChangeRejected):
+      return None
+    runs = [r for r in (self.runs.list(experiment.id) if self.runs is not None else [])
+            if r.version == experiment.version and r.status != "running"]
+    if self.runs is not None:
+      from labsim.whatif import simulated_summary
+      for r in [comparison.baseline] + comparison.scenarios:
+        done = [x for x in runs if x.scenario_id == r.scenario_id and (r.scenario_id or (x.objective == r.objective and not x.injected))]
+        r.simulated = simulated_summary(done[-1], r.plan) if done else None
+    return whatif_text(comparison, runs)
 
   # Interpretation of the model's output.
 
@@ -180,6 +205,10 @@ class Assistant:
     proposal.suggested_objective = out.suggested_objective
     if out.intent == "create_experiment" or out.new_experiment is not None:
       self._create(out, proposal)
+    elif out.intent == "propose_scenario" or out.scenario is not None:
+      if experiment is None:
+        raise ProposalProblem("no experiment is selected; a scenario varies an existing experiment")
+      self._scenario(out, proposal, experiment)
     elif out.parameter_updates or out.other_changes:
       if experiment is None:
         raise ProposalProblem("no experiment is selected, so there is nothing to modify; use create_experiment")
@@ -274,6 +303,51 @@ class Assistant:
     if not entries:
       proposal.notes.append("this proposal would not change anything")
 
+  def _scenario(self, out: AssistantOutput, proposal: Proposal, experiment: Experiment) -> None:
+    """A what-if scenario, validated and planned exactly as one the user makes (labsim.whatif)."""
+    from pydantic import ValidationError
+    from labsim.whatif import Scenario, Variation, compare_scenarios
+    spec = out.scenario
+    if spec is None:
+      raise ProposalProblem("intent propose_scenario needs scenario")
+    try:
+      data = json.loads(spec.variation_json)
+    except json.JSONDecodeError:
+      raise ProposalProblem(f"variation_json is not JSON: {spec.variation_json[:200]!r}") from None
+    try:
+      variation = Variation.model_validate(data)
+    except ValidationError as e:
+      problems = "; ".join(f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}" for err in e.errors()[:4])
+      raise ProposalProblem(f"variation_json is not a valid variation: {problems}") from None
+    if variation.is_empty():
+      raise ProposalProblem("the variation changes nothing")
+    layout, defs = service.lab_for(experiment, self.twin)
+    trial = Scenario(id="proposed", experiment_id=experiment.id, name=spec.name or "AI scenario", variation=variation,
+                     source="ai", rationale=spec.rationale)
+    try:
+      comparison = compare_scenarios(experiment, layout, defs or {}, [trial])
+    except ValueError as e:
+      raise ProposalProblem(f"the experiment cannot be planned: {e}") from None
+    r = comparison.scenarios[0]
+    invalid = [i.message for i in r.issues if i.code == "scenario_invalid"]
+    if invalid:
+      raise ProposalProblem(invalid[0])
+    stored = self.scenarios.list(experiment.id) if self.scenarios is not None else []
+    same = next((s for s in stored if s.variation == variation), None)
+    if same is not None:
+      proposal.notes.append(f"the What-if tab already has this scenario: {same.name}")
+    base = comparison.baseline
+    proposal.kind = "scenario"
+    proposal.scenario = {
+      "name": trial.name, "rationale": spec.rationale, "variation": json.loads(variation.model_dump_json()),
+      "feasible": r.feasible, "makespan_s": r.makespan_s, "baseline_s": base.makespan_s, "delta_s": r.delta_s,
+      "bottleneck": r.bottleneck.summary, "failures": r.failures,
+      "issues": [i.message for i in r.issues if i.severity != "info"],
+    }
+    proposal.change_summaries = list(r.changes)
+    proposal.summary = (f"scenario {trial.name}: planned {r.makespan_s:.0f} s against {base.makespan_s:.0f} s"
+                        if r.makespan_s is not None else f"scenario {trial.name}: cannot be planned")
+
   # Public API.
 
   def propose(self, prompt: str, experiment_id: Optional[str] = None, lab_id: Optional[str] = None) -> Proposal:
@@ -312,6 +386,8 @@ class Assistant:
     proposal = self.proposals.get(proposal_id)
     if proposal.status != "pending" or proposal.kind == "answer":
       raise Conflict(f"proposal {proposal_id} is {proposal.status}; only pending proposals can be applied")
+    if proposal.kind == "scenario":
+      return self._keep_scenario(proposal)
     if proposal.kind == "create":
       candidate = Experiment.model_validate(proposal.candidate)
       experiment = self.experiments.create(candidate, source=Source.AI.value,
@@ -324,6 +400,28 @@ class Assistant:
     proposal.status = "applied"
     proposal.applied_experiment_id = experiment.id
     proposal.applied_version = experiment.version
+    self.proposals.save(proposal)
+    return proposal, experiment
+
+  def _keep_scenario(self, proposal: Proposal) -> Tuple[Proposal, Experiment]:
+    """Store an accepted scenario beside the experiment. Nothing is simulated or changed."""
+    from labsim.whatif import Scenario, Variation, derive, new_scenario_id
+    if self.scenarios is None:
+      raise Conflict("what-if scenarios are not available here")
+    experiment = self.experiments.get(proposal.experiment_id)
+    spec = proposal.scenario or {}
+    variation = Variation.model_validate(spec.get("variation", {}))
+    layout, defs = service.lab_for(experiment, self.twin)
+    try:
+      derive(experiment, layout, defs or {}, variation)  # it must still apply to the latest version
+    except ChangeRejected as e:
+      raise Conflict(f"the scenario no longer applies to version {experiment.version}: {e}") from None
+    scenario = self.scenarios.add(Scenario(
+      id=new_scenario_id(), experiment_id=experiment.id, name=spec.get("name", "AI scenario")[:120],
+      description=proposal.prompt[:2000], variation=variation, source="ai", rationale=spec.get("rationale", "")[:2000]))
+    proposal.status = "applied"
+    proposal.applied_scenario_id = scenario.id
+    proposal.applied_experiment_id = experiment.id
     self.proposals.save(proposal)
     return proposal, experiment
 

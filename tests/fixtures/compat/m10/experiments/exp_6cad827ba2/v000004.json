@@ -1,0 +1,1466 @@
+{
+  "schema_version": 1,
+  "id": "exp_6cad827ba2",
+  "name": "Absorbance standard curve (simple_experiment)",
+  "description": "Known amounts of a dye in buffer, read by absorbance, to check that the signal is linear in concentration (examples/simple_experiment.py).",
+  "objective": "Measure absorbance against dye concentration and fit a standard curve",
+  "version": 4,
+  "status": "simulated",
+  "created_at": "2026-12-02T09:05:13Z",
+  "updated_at": "2026-12-02T09:05:14Z",
+  "lab_id": "lab_e1cae7ece1",
+  "protocol": {
+    "name": "Absorbance standard curve",
+    "version": "1",
+    "template": "absorbance_standard_curve",
+    "detached": true,
+    "parameters": [
+      {
+        "name": "plates",
+        "value": 2,
+        "unit": null,
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "dye_volumes_ul",
+        "value": [
+          0.0,
+          20.0,
+          40.0,
+          80.0
+        ],
+        "unit": "uL",
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "well_volume_ul",
+        "value": 100.0,
+        "unit": "uL",
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "dye_stock_um",
+        "value": 50.0,
+        "unit": "uM",
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "dye_absorptivity",
+        "value": 20000.0,
+        "unit": "1/(M*cm)",
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "wavelength_nm",
+        "value": 450.0,
+        "unit": "nm",
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "temperature_c",
+        "value": 37.0,
+        "unit": "C",
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "shake_rpm",
+        "value": 800.0,
+        "unit": "rpm",
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "incubation_min",
+        "value": 5.0,
+        "unit": "min",
+        "source": "default",
+        "note": ""
+      },
+      {
+        "name": "preheat",
+        "value": true,
+        "unit": null,
+        "source": "default",
+        "note": ""
+      }
+    ],
+    "procedure": [
+      "Fill the reagent plate: dye stock (50 uM) in odd columns 1-3, buffer in even columns 2-4.",
+      "For each of 2 assay plate(s): add buffer, then 0, 20, 40, 80 uL dye, one column per condition (8 replicates), to 100 uL per well.",
+      "Incubate at 37 C with shaking at 800 rpm for 5 min.",
+      "Read absorbance at 450 nm, then return the plate."
+    ],
+    "assumptions": [
+      "20 uL dead volume is left in every reagent well.",
+      "Wells mix during shaking; there is no separate mixing step."
+    ],
+    "validation_status": "unvalidated"
+  },
+  "instruments": [
+    {
+      "id": "liquid_handler",
+      "name": "Liquid handler",
+      "capabilities": [
+        "pipetting"
+      ],
+      "assigned_instance": "liquid_handler",
+      "assignment_source": "default",
+      "notes": ""
+    },
+    {
+      "id": "plate_mover",
+      "name": "Plate mover",
+      "capabilities": [
+        "plate_transport"
+      ],
+      "assigned_instance": "liquid_handler",
+      "assignment_source": "default",
+      "notes": ""
+    },
+    {
+      "id": "incubation",
+      "name": "Heated shaker",
+      "capabilities": [
+        "temperature_control",
+        "shaking"
+      ],
+      "assigned_instance": "heater_shaker",
+      "assignment_source": "default",
+      "notes": ""
+    },
+    {
+      "id": "reader",
+      "name": "Absorbance reader",
+      "capabilities": [
+        "absorbance"
+      ],
+      "assigned_instance": "plate_reader",
+      "assignment_source": "default",
+      "notes": ""
+    }
+  ],
+  "resources": [
+    {
+      "id": "tips",
+      "name": "Tips 1000 uL",
+      "kind": "tip_rack",
+      "labware_type": "hamilton_96_tiprack_1000uL_filter",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "reagents",
+      "name": "Reagent plate",
+      "kind": "plate",
+      "labware_type": "cor_96_wellplate_360uL_Fb",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "dye",
+      "name": "Dye stock",
+      "kind": "reagent",
+      "labware_type": null,
+      "location": null,
+      "container": {
+        "labware": "reagents",
+        "wells": "A1:H1,A3:H3"
+      },
+      "volume_ul_per_well": 160.0,
+      "total_volume_ul": null,
+      "composition": {
+        "dye": 50.0
+      },
+      "quantity": 1,
+      "properties": {
+        "absorptivity_per_m_cm": {
+          "450": 20000.0
+        }
+      },
+      "source": "template"
+    },
+    {
+      "id": "buffer",
+      "name": "Buffer",
+      "kind": "reagent",
+      "labware_type": null,
+      "location": null,
+      "container": {
+        "labware": "reagents",
+        "wells": "A2:H2,A4:H4"
+      },
+      "volume_ul_per_well": 280.0,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "assay1",
+      "name": "Assay plate 1",
+      "kind": "plate",
+      "labware_type": "cor_96_wellplate_360uL_Fb",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "assay2",
+      "name": "Assay plate 2",
+      "kind": "plate",
+      "labware_type": "cor_96_wellplate_360uL_Fb",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    }
+  ],
+  "operations": [
+    {
+      "id": "preheat",
+      "type": "heat",
+      "description": "Pre-heat to 37 C",
+      "instrument": "incubation",
+      "requirements": [],
+      "parameters": {
+        "temperature_c": 37.0,
+        "wait": true
+      },
+      "inputs": [],
+      "outputs": [],
+      "dependencies": [],
+      "estimated_duration_s": 612.2,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "SYS",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_add_buffer",
+      "type": "transfer",
+      "description": "Add buffer",
+      "instrument": "liquid_handler",
+      "requirements": [],
+      "parameters": {
+        "source": {
+          "labware": "reagents",
+          "wells": "A2:H2"
+        },
+        "steps": [
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A1:H1"
+            },
+            "volume_ul": 100.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A2:H2"
+            },
+            "volume_ul": 80.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A3:H3"
+            },
+            "volume_ul": 60.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A4:H4"
+            },
+            "volume_ul": 20.0
+          }
+        ],
+        "tips": {
+          "labware": "tips",
+          "wells": "A2:H2"
+        },
+        "change_tips": "never",
+        "liquid": "buffer"
+      },
+      "inputs": [
+        "reagents",
+        "tips"
+      ],
+      "outputs": [
+        "assay1"
+      ],
+      "dependencies": [],
+      "estimated_duration_s": 44.2,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_add_dye",
+      "type": "transfer",
+      "description": "Add dye",
+      "instrument": "liquid_handler",
+      "requirements": [],
+      "parameters": {
+        "source": {
+          "labware": "reagents",
+          "wells": "A1:H1"
+        },
+        "steps": [
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A2:H2"
+            },
+            "volume_ul": 20.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A3:H3"
+            },
+            "volume_ul": 40.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A4:H4"
+            },
+            "volume_ul": 80.0
+          }
+        ],
+        "tips": {
+          "labware": "tips",
+          "wells": "A1:H1"
+        },
+        "change_tips": "never",
+        "liquid": "dye"
+      },
+      "inputs": [
+        "reagents",
+        "tips"
+      ],
+      "outputs": [
+        "assay1"
+      ],
+      "dependencies": [
+        "p1_add_buffer"
+      ],
+      "estimated_duration_s": 34.8,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_load_incubation",
+      "type": "move_labware",
+      "description": "Move plate to the heated shaker",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "destination": "incubation"
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p1_add_dye"
+      ],
+      "estimated_duration_s": 18.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_incubate",
+      "type": "incubate",
+      "description": "Incubate 37 C, 800 rpm, 5 min",
+      "instrument": "incubation",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "duration_s": 300.0,
+        "temperature_c": 37.0,
+        "shake_rpm": 800.0
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [
+        "assay1"
+      ],
+      "dependencies": [
+        "p1_load_incubation",
+        "preheat"
+      ],
+      "estimated_duration_s": 300.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_move_to_reader",
+      "type": "move_labware",
+      "description": "Move plate to the reader",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "destination": "reader"
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p1_incubate"
+      ],
+      "estimated_duration_s": 24.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_read",
+      "type": "detect",
+      "description": "Read plate 1 (edited)",
+      "instrument": "reader",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "mode": "absorbance",
+        "wavelength_nm": 450.0
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p1_move_to_reader"
+      ],
+      "estimated_duration_s": 29.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_return",
+      "type": "move_labware",
+      "description": "Return plate to its carrier",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "destination": "home"
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p1_read"
+      ],
+      "estimated_duration_s": 24.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_add_buffer",
+      "type": "transfer",
+      "description": "Add buffer",
+      "instrument": "liquid_handler",
+      "requirements": [],
+      "parameters": {
+        "source": {
+          "labware": "reagents",
+          "wells": "A4:H4"
+        },
+        "steps": [
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A1:H1"
+            },
+            "volume_ul": 100.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A2:H2"
+            },
+            "volume_ul": 80.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A3:H3"
+            },
+            "volume_ul": 60.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A4:H4"
+            },
+            "volume_ul": 20.0
+          }
+        ],
+        "tips": {
+          "labware": "tips",
+          "wells": "A4:H4"
+        },
+        "change_tips": "never",
+        "liquid": "buffer"
+      },
+      "inputs": [
+        "reagents",
+        "tips"
+      ],
+      "outputs": [
+        "assay2"
+      ],
+      "dependencies": [],
+      "estimated_duration_s": 44.2,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_add_dye",
+      "type": "transfer",
+      "description": "Add dye",
+      "instrument": "liquid_handler",
+      "requirements": [],
+      "parameters": {
+        "source": {
+          "labware": "reagents",
+          "wells": "A3:H3"
+        },
+        "steps": [
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A2:H2"
+            },
+            "volume_ul": 20.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A3:H3"
+            },
+            "volume_ul": 40.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A4:H4"
+            },
+            "volume_ul": 80.0
+          }
+        ],
+        "tips": {
+          "labware": "tips",
+          "wells": "A3:H3"
+        },
+        "change_tips": "never",
+        "liquid": "dye"
+      },
+      "inputs": [
+        "reagents",
+        "tips"
+      ],
+      "outputs": [
+        "assay2"
+      ],
+      "dependencies": [
+        "p2_add_buffer"
+      ],
+      "estimated_duration_s": 34.8,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_load_incubation",
+      "type": "move_labware",
+      "description": "Move plate to the heated shaker",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "destination": "incubation"
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p2_add_dye"
+      ],
+      "estimated_duration_s": 18.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_incubate",
+      "type": "incubate",
+      "description": "Incubate 37 C, 800 rpm, 5 min",
+      "instrument": "incubation",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "duration_s": 300.0,
+        "temperature_c": 37.0,
+        "shake_rpm": 800.0
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [
+        "assay2"
+      ],
+      "dependencies": [
+        "p2_load_incubation",
+        "preheat"
+      ],
+      "estimated_duration_s": 300.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_move_to_reader",
+      "type": "move_labware",
+      "description": "Move plate to the reader",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "destination": "reader"
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p2_incubate"
+      ],
+      "estimated_duration_s": 24.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_read",
+      "type": "detect",
+      "description": "Read absorbance at 450 nm",
+      "instrument": "reader",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "mode": "absorbance",
+        "wavelength_nm": 450.0
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p2_move_to_reader"
+      ],
+      "estimated_duration_s": 29.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_return",
+      "type": "move_labware",
+      "description": "Return plate to its carrier",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "destination": "home"
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p2_read"
+      ],
+      "estimated_duration_s": 24.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "template",
+      "parameter_sources": {}
+    }
+  ],
+  "schedule": {
+    "entries": [
+      {
+        "operation_id": "preheat",
+        "start_s": 0.0,
+        "end_s": 612.2,
+        "instruments": [
+          "heater_shaker"
+        ],
+        "ready_s": 0.0,
+        "waited_s": 0.0,
+        "explanation": "ready from the start; started immediately"
+      },
+      {
+        "operation_id": "p1_add_buffer",
+        "start_s": 0.0,
+        "end_s": 44.2,
+        "instruments": [
+          "liquid_handler"
+        ],
+        "ready_s": 0.0,
+        "waited_s": 0.0,
+        "explanation": "ready from the start; started immediately"
+      },
+      {
+        "operation_id": "p2_add_buffer",
+        "start_s": 44.2,
+        "end_s": 88.4,
+        "instruments": [
+          "liquid_handler"
+        ],
+        "ready_s": 0.0,
+        "waited_s": 44.2,
+        "explanation": "ready from the start; waited 0:44 for STARlet busy with p1_add_buffer (0:44)"
+      },
+      {
+        "operation_id": "p1_add_dye",
+        "start_s": 88.4,
+        "end_s": 123.2,
+        "instruments": [
+          "liquid_handler"
+        ],
+        "ready_s": 44.2,
+        "waited_s": 44.2,
+        "explanation": "ready at 0:44 when p1_add_buffer finished; waited 0:44 for STARlet busy with p2_add_buffer (0:44)"
+      },
+      {
+        "operation_id": "p2_add_dye",
+        "start_s": 123.2,
+        "end_s": 158.0,
+        "instruments": [
+          "liquid_handler"
+        ],
+        "ready_s": 88.4,
+        "waited_s": 34.8,
+        "explanation": "ready at 1:28 when p2_add_buffer finished; waited 0:35 for STARlet busy with p1_add_dye (0:35)"
+      },
+      {
+        "operation_id": "p1_load_incubation",
+        "start_s": 612.2,
+        "end_s": 630.2,
+        "instruments": [
+          "liquid_handler",
+          "heater_shaker"
+        ],
+        "ready_s": 123.2,
+        "waited_s": 489.0,
+        "explanation": "ready at 2:03 when p1_add_dye finished; waited 8:09 for Heater-shaker busy with preheat (8:09)"
+      },
+      {
+        "operation_id": "p1_incubate",
+        "start_s": 630.2,
+        "end_s": 930.2,
+        "instruments": [
+          "heater_shaker"
+        ],
+        "ready_s": 630.2,
+        "waited_s": 0.0,
+        "explanation": "ready at 10:30 when p1_load_incubation finished; started immediately"
+      },
+      {
+        "operation_id": "p1_move_to_reader",
+        "start_s": 930.2,
+        "end_s": 954.2,
+        "instruments": [
+          "liquid_handler",
+          "heater_shaker",
+          "plate_reader"
+        ],
+        "ready_s": 930.2,
+        "waited_s": 0.0,
+        "explanation": "ready at 15:30 when p1_incubate finished; started immediately"
+      },
+      {
+        "operation_id": "p1_read",
+        "start_s": 954.2,
+        "end_s": 983.2,
+        "instruments": [
+          "plate_reader"
+        ],
+        "ready_s": 954.2,
+        "waited_s": 0.0,
+        "explanation": "ready at 15:54 when p1_move_to_reader finished; started immediately"
+      },
+      {
+        "operation_id": "p2_load_incubation",
+        "start_s": 954.2,
+        "end_s": 972.2,
+        "instruments": [
+          "liquid_handler",
+          "heater_shaker"
+        ],
+        "ready_s": 158.0,
+        "waited_s": 796.2,
+        "explanation": "ready at 2:38 when p2_add_dye finished; waited 13:16 for Heater-shaker busy with preheat; full (holding assay1) (13:16)"
+      },
+      {
+        "operation_id": "p2_incubate",
+        "start_s": 972.2,
+        "end_s": 1272.2,
+        "instruments": [
+          "heater_shaker"
+        ],
+        "ready_s": 972.2,
+        "waited_s": 0.0,
+        "explanation": "ready at 16:12 when p2_load_incubation finished; started immediately"
+      },
+      {
+        "operation_id": "p1_return",
+        "start_s": 983.2,
+        "end_s": 1007.2,
+        "instruments": [
+          "liquid_handler",
+          "plate_reader"
+        ],
+        "ready_s": 983.2,
+        "waited_s": 0.0,
+        "explanation": "ready at 16:23 when p1_read finished; started immediately"
+      },
+      {
+        "operation_id": "p2_move_to_reader",
+        "start_s": 1272.2,
+        "end_s": 1296.2,
+        "instruments": [
+          "liquid_handler",
+          "heater_shaker",
+          "plate_reader"
+        ],
+        "ready_s": 1272.2,
+        "waited_s": 0.0,
+        "explanation": "ready at 21:12 when p2_incubate finished; started immediately"
+      },
+      {
+        "operation_id": "p2_read",
+        "start_s": 1296.2,
+        "end_s": 1325.2,
+        "instruments": [
+          "plate_reader"
+        ],
+        "ready_s": 1296.2,
+        "waited_s": 0.0,
+        "explanation": "ready at 21:36 when p2_move_to_reader finished; started immediately"
+      },
+      {
+        "operation_id": "p2_return",
+        "start_s": 1325.2,
+        "end_s": 1349.2,
+        "instruments": [
+          "liquid_handler",
+          "plate_reader"
+        ],
+        "ready_s": 1325.2,
+        "waited_s": 0.0,
+        "explanation": "ready at 22:05 when p2_read finished; started immediately"
+      }
+    ],
+    "objective": "makespan",
+    "allocation": "assigned",
+    "generated_by": "labsim.planning",
+    "makespan_s": 1349.2,
+    "metrics": {
+      "total_wait_s": 1408.4,
+      "lower_bound_s": 1296.2,
+      "bottleneck_utilization": 0.9607174621998221,
+      "mean_utilization": 0.4299337879237079,
+      "transfers": 6.0
+    },
+    "fingerprint": "a920c9073f22b672",
+    "created_at": "2026-12-02T09:05:13Z"
+  },
+  "results": {
+    "outputs": [
+      {
+        "operation_id": "p1_add_buffer",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 44.2,
+          "instruments": [
+            "liquid_handler"
+          ],
+          "modelled": true,
+          "volume_ul": 2080.0,
+          "tips": 8
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      },
+      {
+        "operation_id": "p2_add_buffer",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 44.2,
+          "instruments": [
+            "liquid_handler"
+          ],
+          "modelled": true,
+          "volume_ul": 2080.0,
+          "tips": 8
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      },
+      {
+        "operation_id": "p1_add_dye",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 34.8,
+          "instruments": [
+            "liquid_handler"
+          ],
+          "modelled": true,
+          "volume_ul": 1120.0,
+          "tips": 8
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      },
+      {
+        "operation_id": "p2_add_dye",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 34.8,
+          "instruments": [
+            "liquid_handler"
+          ],
+          "modelled": true,
+          "volume_ul": 1120.0,
+          "tips": 8
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      },
+      {
+        "operation_id": "preheat",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 615.0,
+          "instruments": [
+            "heater_shaker"
+          ],
+          "modelled": true
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      },
+      {
+        "operation_id": "p1_load_incubation",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 14.0,
+          "instruments": [
+            "liquid_handler",
+            "heater_shaker"
+          ],
+          "modelled": true,
+          "from": "liquid_handler",
+          "to": "heater_shaker"
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      },
+      {
+        "operation_id": "p1_incubate",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 302.0,
+          "instruments": [
+            "heater_shaker"
+          ],
+          "modelled": true
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      },
+      {
+        "operation_id": "p1_move_to_reader",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 20.0,
+          "instruments": [
+            "liquid_handler",
+            "heater_shaker",
+            "plate_reader"
+          ],
+          "modelled": true,
+          "from": "heater_shaker",
+          "to": "plate_reader"
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      },
+      {
+        "operation_id": "p2_load_incubation",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 14.0,
+          "instruments": [
+            "liquid_handler",
+            "heater_shaker"
+          ],
+          "modelled": true,
+          "from": "liquid_handler",
+          "to": "heater_shaker"
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      },
+      {
+        "operation_id": "p1_read",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 29.0,
+          "instruments": [
+            "plate_reader"
+          ],
+          "modelled": true,
+          "measurement": {
+            "labware": "assay1",
+            "mode": "absorbance",
+            "wavelength_nm": 450.0,
+            "values": [
+              [
+                0.0419,
+                0.1018,
+                0.1736,
+                0.2967,
+                0.0398,
+                0.0423,
+                0.0404,
+                0.042,
+                0.0382,
+                0.0378,
+                0.0436,
+                0.0421
+              ],
+              [
+                0.0372,
+                0.1048,
+                0.1657,
+                0.2978,
+                0.0436,
+                0.04,
+                0.0452,
+                0.0416,
+                0.0389,
+                0.0381,
+                0.0373,
+                0.0384
+              ],
+              [
+                0.0386,
+                0.1064,
+                0.1704,
+                0.2951,
+                0.0397,
+                0.041,
+                0.0407,
+                0.0393,
+                0.0384,
+                0.0391,
+                0.0381,
+                0.0425
+              ],
+              [
+                0.0407,
+                0.1031,
+                0.1648,
+                0.2987,
+                0.0399,
+                0.0389,
+                0.0379,
+                0.0376,
+                0.0389,
+                0.0401,
+                0.0395,
+                0.0392
+              ],
+              [
+                0.038,
+                0.1037,
+                0.1676,
+                0.3021,
+                0.0396,
+                0.0382,
+                0.0415,
+                0.041,
+                0.0385,
+                0.0402,
+                0.0396,
+                0.0372
+              ],
+              [
+                0.0399,
+                0.1077,
+                0.1718,
+                0.2949,
+                0.038,
+                0.0436,
+                0.0409,
+                0.0377,
+                0.0392,
+                0.0359,
+                0.0385,
+                0.0409
+              ],
+              [
+                0.0404,
+                0.1033,
+                0.1712,
+                0.2936,
+                0.0413,
+                0.0409,
+                0.0354,
+                0.0426,
+                0.0405,
+                0.0434,
+                0.0415,
+                0.0445
+              ],
+              [
+                0.0383,
+                0.1034,
+                0.167,
+                0.2982,
+                0.0374,
+                0.0424,
+                0.0398,
+                0.0394,
+                0.0412,
+                0.0382,
+                0.0364,
+                0.0399
+              ]
+            ]
+          }
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      },
+      {
+        "operation_id": "p1_return",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 20.0,
+          "instruments": [
+            "liquid_handler",
+            "plate_reader"
+          ],
+          "modelled": true,
+          "from": "plate_reader",
+          "to": "liquid_handler"
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      },
+      {
+        "operation_id": "p2_incubate",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 302.0,
+          "instruments": [
+            "heater_shaker"
+          ],
+          "modelled": true
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      },
+      {
+        "operation_id": "p2_move_to_reader",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 20.0,
+          "instruments": [
+            "liquid_handler",
+            "heater_shaker",
+            "plate_reader"
+          ],
+          "modelled": true,
+          "from": "heater_shaker",
+          "to": "plate_reader"
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      },
+      {
+        "operation_id": "p2_read",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 29.0,
+          "instruments": [
+            "plate_reader"
+          ],
+          "modelled": true,
+          "measurement": {
+            "labware": "assay2",
+            "mode": "absorbance",
+            "wavelength_nm": 450.0,
+            "values": [
+              [
+                0.0402,
+                0.1054,
+                0.1713,
+                0.2958,
+                0.041,
+                0.0405,
+                0.0406,
+                0.0428,
+                0.038,
+                0.0397,
+                0.039,
+                0.0375
+              ],
+              [
+                0.0392,
+                0.1053,
+                0.1695,
+                0.2967,
+                0.041,
+                0.0428,
+                0.0418,
+                0.0411,
+                0.0404,
+                0.0399,
+                0.0413,
+                0.0415
+              ],
+              [
+                0.0382,
+                0.1049,
+                0.1709,
+                0.2938,
+                0.0415,
+                0.0393,
+                0.0396,
+                0.041,
+                0.0378,
+                0.0399,
+                0.0369,
+                0.0413
+              ],
+              [
+                0.0385,
+                0.1027,
+                0.1675,
+                0.3017,
+                0.0355,
+                0.041,
+                0.0362,
+                0.0385,
+                0.039,
+                0.0382,
+                0.0437,
+                0.04
+              ],
+              [
+                0.0374,
+                0.1048,
+                0.1686,
+                0.298,
+                0.0421,
+                0.0394,
+                0.0411,
+                0.04,
+                0.0393,
+                0.0416,
+                0.0381,
+                0.0393
+              ],
+              [
+                0.0372,
+                0.1036,
+                0.1684,
+                0.2977,
+                0.0403,
+                0.04,
+                0.0394,
+                0.0427,
+                0.0417,
+                0.0405,
+                0.0379,
+                0.0413
+              ],
+              [
+                0.0401,
+                0.1063,
+                0.167,
+                0.2988,
+                0.0412,
+                0.0448,
+                0.0376,
+                0.0388,
+                0.0408,
+                0.0403,
+                0.0396,
+                0.0387
+              ],
+              [
+                0.0432,
+                0.1069,
+                0.1668,
+                0.2973,
+                0.0409,
+                0.0435,
+                0.0354,
+                0.0404,
+                0.0387,
+                0.0449,
+                0.0381,
+                0.0385
+              ]
+            ]
+          }
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      },
+      {
+        "operation_id": "p2_return",
+        "kind": "simulated",
+        "data": {
+          "duration_s": 20.0,
+          "instruments": [
+            "liquid_handler",
+            "plate_reader"
+          ],
+          "modelled": true,
+          "from": "plate_reader",
+          "to": "liquid_handler"
+        },
+        "recorded_at": "2026-12-02T09:05:14Z"
+      }
+    ],
+    "errors": [],
+    "warnings": [],
+    "recording_id": "run_c75b9ee109"
+  }
+}

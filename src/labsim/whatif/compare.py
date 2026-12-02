@@ -3,10 +3,11 @@ bottleneck, and comparing two recordings of what actually ran."""
 
 from __future__ import annotations
 
-from typing import Dict, List, Mapping, Optional
+from typing import Dict, List, Literal, Mapping, Optional
 
 from pydantic import BaseModel, Field
 
+from labsim.failures import FailurePlan, InstrumentFailure, RecoveryPolicy
 from labsim.ir.changes import ChangeRejected
 from labsim.ir.models import Experiment
 from labsim.ir.validation import rank_candidates, role_requirements
@@ -66,7 +67,9 @@ def compare_scenarios(base: Experiment, layout: Optional[LabLayout], definitions
 
 
 def _best(results: List[ScenarioResult], baseline: ScenarioResult) -> Optional[ScenarioResult]:
-  better = [r for r in results if r.feasible and r.makespan_s is not None and r.delta_s is not None and r.delta_s < -0.5]
+  # Scenarios with failures are stress tests, not improvements.
+  better = [r for r in results if r.feasible and not r.failures and r.makespan_s is not None
+            and r.delta_s is not None and r.delta_s < -0.5]
   if not better:
     return None
   # Shortest, then least waiting, then the fewest added instruments (the cheapest change).
@@ -93,6 +96,29 @@ class Suggestion(BaseModel):
   result: ScenarioResult
   gain_s: float = Field(description="Baseline makespan minus the scenario's (positive = faster)")
   helps: bool
+  kind: Literal["improvement", "risk"] = Field(default="improvement", description="risk: a failure to simulate, "
+                                                                                  "to see what it costs and what recovery saves")
+
+
+RISK_DOWNTIME_S = 1800.0
+
+
+def attach_simulation_deltas(comparison: ScenarioComparison) -> ScenarioComparison:
+  """Simulated makespans relative to the baseline's simulation (what failures cost)."""
+  base = comparison.baseline.simulated
+  for r in comparison.scenarios:
+    if r.simulated is not None and base is not None and r.simulated.makespan_s is not None and base.makespan_s is not None:
+      r.simulated.vs_baseline_s = round(r.simulated.makespan_s - base.makespan_s, 6)
+  return comparison
+
+
+def _risk_time(baseline: ScenarioResult, instance: str) -> Optional[float]:
+  """Halfway into the bottleneck's longest planned operation: a failure there costs the most."""
+  lane = next((l for l in baseline.plan.lanes if l.instance == instance), None)
+  if lane is None or not lane.busy:
+    return None
+  longest = max(lane.busy, key=lambda i: (i.end_s - i.start_s, -i.start_s))
+  return round((longest.start_s + longest.end_s) / 2, 1)
 
 
 class Suggestions(BaseModel):
@@ -137,21 +163,38 @@ def suggest(base: Experiment, layout: Optional[LabLayout], definitions: Mapping[
     if objective != baseline.objective:
       candidates.append((f"Objective: {objective}", Variation(objective=objective),
                          f"Dispatch by another rule ({OBJECTIVES[objective]})."))
+  # Risks: the bottleneck failing where it hurts most, without and with recovery.
+  risks: List[tuple] = []
+  if b.limited_by == "instrument" and b.instance in names:
+    at = _risk_time(baseline, b.instance)
+    if at is not None:
+      down = InstrumentFailure(instance=b.instance, at_s=at, duration_s=RISK_DOWNTIME_S, reason="what-if: bottleneck failure")
+      inst = names[b.instance]
+      why = (f"{inst.name} is the bottleneck; it fails at {_fmt(at)}, halfway through its longest operation, "
+             f"and is repaired after {_fmt(RISK_DOWNTIME_S)}. Simulate it to see what the failure costs.")
+      risks.append((f"Risk: {inst.name} down {_fmt(RISK_DOWNTIME_S)}", Variation(failures=FailurePlan(failures=[down])), why))
+      risks.append((f"Risk: {inst.name} down {_fmt(RISK_DOWNTIME_S)}, with recovery",
+                    Variation(failures=FailurePlan(failures=[down], recovery=RecoveryPolicy(
+                      retries=1, retry_delay_s=60, switch_instrument=True, replenish_after_s=600))),
+                    why + " Recovery: retry once after a minute, use another capable instrument while it is down, "
+                          "replenish what runs out."))
 
   taken = [s.variation for s in (existing or [])]
   out = []
-  for name, variation, why in candidates:
-    if variation in taken:
-      continue
-    scenario = Scenario(id=f"gen_{len(out) + 1}", experiment_id=base.id, name=name, variation=variation,
-                        source="generated", rationale=why)
-    try:
-      result = _with_delta(evaluate_scenario(base, layout, definitions, scenario), baseline)
-    except (ChangeRejected, ValueError):
-      continue
-    gain = -(result.delta_s or 0.0) if result.makespan_s is not None else 0.0
-    out.append(Suggestion(scenario=scenario, result=result, gain_s=round(gain, 6), helps=result.feasible and gain > 0.5))
-  out.sort(key=lambda s: (not s.helps, -s.gain_s, s.scenario.name))
+  for kind, items in (("improvement", candidates), ("risk", risks)):
+    for name, variation, why in items:
+      if variation in taken:
+        continue
+      scenario = Scenario(id=f"gen_{len(out) + 1}", experiment_id=base.id, name=name, variation=variation,
+                          source="generated", rationale=why)
+      try:
+        result = _with_delta(evaluate_scenario(base, layout, definitions, scenario), baseline)
+      except (ChangeRejected, ValueError):
+        continue
+      gain = -(result.delta_s or 0.0) if result.makespan_s is not None and kind == "improvement" else 0.0
+      out.append(Suggestion(scenario=scenario, result=result, gain_s=round(gain, 6), kind=kind,
+                            helps=kind == "improvement" and result.feasible and gain > 0.5))
+  out.sort(key=lambda s: (s.kind == "risk", not s.helps, -s.gain_s, s.scenario.name))
   helpful = [s for s in out if s.helps]
   if helpful:
     top = helpful[0]
@@ -181,6 +224,9 @@ class RecordingSide(BaseModel):
   events: int
   total_wait_s: float
   failed: int
+  injected: List[str] = Field(default_factory=list, description="Failures injected into the run")
+  retried: int = 0
+  downtime_s: float = 0.0
   instruments: Dict[str, Dict[str, float]] = Field(description="instance -> {busy_s, utilization}")
   gantt: Dict = Field(description="The timeline in the shape the Gantt view draws")
 
@@ -234,9 +280,11 @@ def _side(session) -> RecordingSide:
     holds = [{"start_s": h.start_s, "end_s": h.end_s, "labware": h.labware} for h in tl.holds
              if h.instance == lane.instance and lane.kind != "liquid_handler"]
     lanes.append({"instance": lane.instance, "name": lane.name, "roles": [], "capacity": None,
-                  "busy": [{"start_s": i.start_s, "end_s": i.end_s, "operation_id": i.op,
+                  "busy": [{"start_s": i.start_s, "end_s": i.end_s, "operation_id": i.op, "status": i.status,
                             "group": ops[i.op].group if i.op in ops else None} for i in lane.intervals],
-                  "holds": holds, "utilization": lane.busy_s / duration})
+                  "holds": holds, "utilization": lane.busy_s / duration,
+                  "down": [{"start_s": d.start_s, "end_s": d.end_s, "reason": d.reason} for d in tl.downtime
+                           if d.instance == lane.instance]})
   operations = [{"operation_id": o.id, "group": o.group, "description": o.description, "start_s": o.start_s,
                  "end_s": o.end_s, "ready_s": o.ready_s if o.ready_s is not None else o.start_s,
                  "waited_s": o.waited_s, "explanation": o.error or "", "status": o.status if o.status != "done" else ""}
@@ -252,6 +300,8 @@ def _side(session) -> RecordingSide:
     objective=meta.objective, status=tl.status, duration_s=tl.duration_s, planned_s=tl.planned_s, events=tl.events,
     total_wait_s=round(sum(o.waited_s for o in tl.operations), 6),
     failed=sum(1 for o in tl.operations if o.status == "failed"),
+    injected=list(tl.injected), retried=sum(1 for o in tl.operations if o.attempts),
+    downtime_s=round(sum(d.end_s - d.start_s for d in tl.downtime), 6),
     instruments={lane.instance: {"busy_s": lane.busy_s, "utilization": lane.busy_s / duration} for lane in tl.lanes},
     gantt={"lanes": lanes, "operations": operations,
            "metrics": {"makespan_s": tl.duration_s, "lower_bound_s": tl.planned_s, "plate_wait_s": plate_wait},
@@ -303,6 +353,11 @@ def compare_recordings(a, b) -> RecordingComparison:
     summary += "; every operation starts and lasts the same"
   else:
     summary += f"; they first differ at {first}"
+  for side, label in ((sa, "A"), (sb, "B")):
+    if side.injected:
+      summary += f"; {label} had {len(side.injected)} injected failure{'s' if len(side.injected) > 1 else ''}"
+      if side.failed:
+        summary += f" ({side.failed} operation{'s' if side.failed > 1 else ''} failed)"
   return RecordingComparison(
     a=sa, b=sb, same_experiment=sa.experiment_id == sb.experiment_id, duration_delta_s=delta,
     wait_delta_s=round(sb.total_wait_s - sa.total_wait_s, 6), operations=ops, instruments=instruments,

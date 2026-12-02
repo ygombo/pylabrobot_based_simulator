@@ -12,7 +12,7 @@
   --ok: #34d399;
   --left: 268px;
   --right: 320px;
-  --bottom: 150px;
+  --bottom: clamp(150px, 28vh, 280px); /* a share of the window; resizable */
   color-scheme: dark;
 }
 
@@ -45,8 +45,14 @@ code.block { display: block; white-space: normal; word-break: break-word; }
   padding: 0 10px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
+  overflow-x: auto; overflow-y: hidden; /* very narrow windows scroll rather than clip */
 }
-.topbar .group { display: flex; align-items: center; gap: 6px; }
+@media (max-width: 1500px) {
+  .topbar { gap: 10px; }
+  .brand .muted { display: none; }
+  #lab-select { max-width: 210px; }
+}
+.topbar .group { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .topbar .group:last-child { margin-left: auto; }
 .brand { font-weight: 600; letter-spacing: .02em; white-space: nowrap; }
 .brand .logo { color: var(--accent); }
@@ -510,7 +516,7 @@ table.plans.wi small { display: block; color: var(--muted); max-width: 420px; ov
 .wi-sim { margin-top: 6px; padding: 6px 8px; background: var(--panel-2); border-radius: 4px; }
 .wi-sim .button-row { margin-top: 6px; justify-content: flex-start; }
 .wi-util-row { display: grid; grid-template-columns: minmax(110px, 1.2fr) 2fr 70px; align-items: center; gap: 8px; font-size: 12px; padding: 2px 0; }
-.wi-util-name { display: flex; gap: 4px; align-items: center; overflow: hidden; white-space: nowrap; }
+.wi-util-name { display: flex; flex-wrap: wrap; gap: 2px 4px; align-items: center; min-width: 0; }
 .wi-bars { position: relative; height: 12px; background: #161a21; border-radius: 2px; display: flex; flex-direction: column; gap: 1px; }
 .wi-bar { display: block; flex: 1; min-width: 1px; background: var(--accent-2); border-radius: 2px; }
 .wi-bar.base { background: #4b5565; }
@@ -533,3 +539,36 @@ table.wi-inst select { max-width: 220px; }
 table.plans.wi-rec td, table.plans.wi-ops td { padding: 2px 8px; }
 table.plans.wi-ops tr { cursor: default; }
 .rec-pick { width: 34px; white-space: nowrap; }
+
+/* Failure simulation (Milestone 11) */
+.badge.warn { background: #4a2516; color: #ffb38a; }
+.sim-failures-btn.active { border-color: #f97316; color: #ffb38a; }
+.sim-failures { margin: 4px 0 8px; padding: 6px 8px; border: 1px solid #4a2516; border-radius: 4px; background: rgba(249, 115, 22, .05); }
+.sim-injected { font-size: 12px; color: #ffb38a; }
+.sim-inst.down .dot { color: var(--error); }
+.sim-inst.down small { color: var(--error); }
+.sim-ev.instrument-failed, .sim-ev.resource-exhausted { color: var(--error); }
+.sim-ev.operation-attempt_failed, .sim-ev.operation-delayed, .sim-ev.resource-shortage { color: var(--warning, #f5a524); }
+.sim-ev.recovery, .sim-ev.instrument-recovered, .sim-ev.resource-replenished { color: #8ee3bd; }
+.fe { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.fe-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.fe-rows { display: flex; flex-direction: column; gap: 3px; }
+.fe-line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.fe-kind { min-width: 118px; font-weight: 600; color: #ffb38a; }
+.fe-field { display: inline-flex; gap: 4px; align-items: center; }
+.fe-field > span { color: var(--muted); }
+.fe-time { width: 70px; }
+.fe-reason { width: 170px; }
+.fe input[type=number] { width: 60px; }
+.fe select { max-width: 260px; }
+.gantt .down, .pb-svg .pb-down { fill: rgba(255, 77, 79, .16); stroke: rgba(255, 77, 79, .55); stroke-dasharray: 4 2; }
+.gantt-bar.retried rect, .pb-bar.retried rect { opacity: .45; stroke: var(--error); stroke-width: 1.5; stroke-dasharray: 3 2; }
+.pb-marker.instrument-failed rect, .pb-marker.resource-exhausted rect { fill: var(--error); }
+.pb-marker.recovery rect, .pb-marker.instrument-recovered rect, .pb-marker.resource-replenished rect { fill: #34d399; }
+.wi-failures { border-left: 3px solid #f97316; padding: 2px 8px; margin: 4px 0; font-size: 12px; }
+.wi-failures ul { margin: 2px 0 2px 16px; padding: 0; }
+.wi-sg.risk .wi-sg-name { color: #ffb38a; }
+.instrument-label.sim-down { border-color: var(--error); background: #5a1414; color: #fff; }
+.ai-scenario { border-left: 3px solid var(--accent); padding: 2px 8px; margin: 4px 0; font-size: 12px; }
+.input-unit input { min-width: 0; }
+.input-unit em { width: auto; min-width: 22px; max-width: 4em; flex: 0 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

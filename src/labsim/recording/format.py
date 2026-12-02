@@ -74,6 +74,8 @@ class Snapshot(BaseModel):
 class SnapshotPolicy(BaseModel):
   interval_s: float = Field(default=60.0, gt=0, description="Simulated seconds between snapshots")
   every_events: int = Field(default=250, ge=1, description="...or after this many events")
+  min_events: int = Field(default=50, ge=1, description="A snapshot by time needs at least this many events since "
+                                                        "the last one (sparse events: replaying a few is cheap)")
 
 
 class RecordingConfig(BaseModel):
@@ -84,6 +86,7 @@ class RecordingConfig(BaseModel):
   snapshots: SnapshotPolicy = Field(default_factory=SnapshotPolicy)
   labsim_version: str = ""
   scenario: Optional[Dict[str, Any]] = Field(default=None, description="What-if scenario simulated (id, name, variation), if any")
+  failures: Optional[Dict[str, Any]] = Field(default=None, description="Failure plan injected (labsim.failures), if any")
 
 
 class RecordingMetadata(BaseModel):
@@ -106,6 +109,7 @@ class RecordingMetadata(BaseModel):
   events: int = 0
   snapshots: int = 0
   scenario_name: Optional[str] = None
+  injected_failures: int = Field(default=0, description="Failures in the injected failure plan (random ones count once)")
 
 
 class ManifestEntry(BaseModel):
@@ -156,3 +160,4 @@ class RecordingSummary(BaseModel):
   size_bytes: int
   sealed: bool
   scenario_name: Optional[str] = None
+  injected_failures: int = 0

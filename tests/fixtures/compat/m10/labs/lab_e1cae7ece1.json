@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "id": "lab_e1cae7ece1",
+  "name": "Absorbance assay workcell (edited)",
+  "description": "Liquid handler, heater-shaker and absorbance reader on one bench (examples/simple_experiment.py).",
+  "workspace": {
+    "width_mm": 3000.0,
+    "depth_mm": 2500.0,
+    "height_mm": 2500.0,
+    "grid_mm": 50.0,
+    "min_clearance_mm": 50.0
+  },
+  "instruments": [
+    {
+      "id": "bench_1",
+      "definition_id": "bench_2000",
+      "name": "Bench",
+      "pose": {
+        "x_mm": 1500.0,
+        "y_mm": 600.0,
+        "z_mm": 0.0,
+        "rotation_deg": 0.0
+      },
+      "dimensions": null,
+      "color": null,
+      "state": "idle",
+      "available": true,
+      "configuration": {}
+    },
+    {
+      "id": "liquid_handler",
+      "definition_id": "liquid_handler_8ch",
+      "name": "STARlet",
+      "pose": {
+        "x_mm": 1125.0,
+        "y_mm": 600.0,
+        "z_mm": 900.0,
+        "rotation_deg": 0.0
+      },
+      "dimensions": null,
+      "color": null,
+      "state": "idle",
+      "available": true,
+      "configuration": {}
+    },
+    {
+      "id": "heater_shaker",
+      "definition_id": "heater_shaker",
+      "name": "Heater-shaker",
+      "pose": {
+        "x_mm": 1875.0,
+        "y_mm": 600.0,
+        "z_mm": 900.0,
+        "rotation_deg": 0.0
+      },
+      "dimensions": null,
+      "color": null,
+      "state": "idle",
+      "available": true,
+      "configuration": {}
+    },
+    {
+      "id": "plate_reader",
+      "definition_id": "plate_reader_multimode",
+      "name": "Plate reader",
+      "pose": {
+        "x_mm": 2225.0,
+        "y_mm": 600.0,
+        "z_mm": 900.0,
+        "rotation_deg": 0.0
+      },
+      "dimensions": null,
+      "color": null,
+      "state": "idle",
+      "available": true,
+      "configuration": {}
+    }
+  ],
+  "revision": 2,
+  "created_at": "2026-12-02T09:05:13Z",
+  "updated_at": "2026-12-02T09:05:13Z"
+}

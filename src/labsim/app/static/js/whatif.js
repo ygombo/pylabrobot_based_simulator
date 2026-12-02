@@ -6,6 +6,7 @@
 // Nothing here changes the experiment or the lab: scenarios are stored beside the experiment and
 // evaluated on copies on the server.
 
+import { FailureEditor } from './failures.js';
 import { h } from './panels.js';
 import { renderGantt } from './schedule.js';
 
@@ -153,17 +154,24 @@ export class WhatIfView {
         h('td', {},
           h('div', { class: 'wi-name' }, baseline ? 'Baseline' : r.name,
             r.source === 'generated' && h('span', { class: 'badge', title: r.rationale }, 'suggested'),
-            r.scenario_id && r.scenario_id === cmp.recommended && h('span', { class: 'badge crit', title: cmp.reason }, 'best')),
+            r.source === 'ai' && h('span', { class: 'badge', title: `Proposed by the assistant: ${r.rationale}` }, 'AI'),
+            r.scenario_id && r.scenario_id === cmp.recommended && h('span', { class: 'badge crit', title: cmp.reason }, 'best'),
+            r.failures?.length > 0 && h('span', { class: 'badge warn', title: `Failures injected when simulated (the plan assumes none):\n${r.failures.join('\n')}` }, '⚡ failures')),
           h('small', {}, baseline ? `${OBJECTIVE_LABELS[r.objective] || r.objective} · ${r.allocation === 'pool' ? 'instrument pool' : 'assigned instruments'}` : r.changes.join(' · ') || 'no changes')),
         h('td', { class: 'num' }, r.makespan_s != null ? clock(r.makespan_s) : h('span', { class: 'text-error' }, 'infeasible')),
         h('td', { class: `num ${delta < -0.5 ? 'text-ok' : delta > 0.5 ? 'text-error' : ''}` },
-          baseline || delta == null ? '—' : `${signed(delta)} (${pct(r.delta_ratio)})`),
+          baseline || delta == null ? '—'
+            : r.failures?.length && Math.abs(delta) < 0.5 ? h('span', { class: 'muted', title: 'Plans never include failures: the Simulated column shows what they cost' }, 'same plan')
+              : `${signed(delta)} (${pct(r.delta_ratio)})`),
         h('td', { class: 'num' }, clock(r.total_wait_s)),
         h('td', { title: b.summary }, b.limited_by === 'instrument' ? `${b.name} ${Math.round(b.utilization * 100)}%` : b.limited_by),
         h('td', { class: 'num' }, running ? h('span', { class: 'muted' }, 'simulating…')
           : sim ? h('span', { title: sim.overruns.length ? `Took longer than planned: ${sim.overruns.map((o) => `${o.operation_id} ${clock(o.simulated_s)} (planned ${clock(o.planned_s)})`).join(', ')}` : 'As planned' },
             sim.makespan_s != null ? clock(sim.makespan_s) : sim.status,
-            sim.vs_plan_s != null && Math.abs(sim.vs_plan_s) > Math.max(1, 0.05 * (r.makespan_s || 0)) && h('span', { class: 'text-warning' }, ` (${signed(sim.vs_plan_s)} vs plan)`))
+            r.failures?.length > 0 && sim.vs_baseline_s != null
+              ? h('span', { class: sim.vs_baseline_s > 0.5 ? 'text-error' : 'text-ok', title: 'Against the baseline’s simulation: what the failures cost' }, ` (${signed(sim.vs_baseline_s)} vs baseline run)`)
+              : sim.vs_plan_s != null && Math.abs(sim.vs_plan_s) > Math.max(1, 0.05 * (r.makespan_s || 0)) && h('span', { class: 'text-warning' }, ` (${signed(sim.vs_plan_s)} vs plan)`),
+            (sim.failed > 0 || sim.skipped > 0) && h('span', { class: 'text-error', title: 'Operations that failed / were skipped in the simulation' }, ` ✗${sim.failed}/${sim.skipped}`))
             : h('span', { class: 'muted' }, 'not simulated')),
         h('td', {}, problems.length ? h('span', { class: problems.some((i) => i.severity === 'error') ? 'text-error' : 'text-warning', title: problems.map((i) => i.message).join('\n') }, `▲ ${problems.length}`) : ''),
         h('td', {}, h('div', { class: 'wi-actions' },
@@ -192,9 +200,18 @@ export class WhatIfView {
       ...r.notes.map((n) => h('div', { class: 'hint' }, n)),
       h('div', { class: 'wi-bottleneck' }, h('strong', {}, b.limited_by === 'instrument' ? `Bottleneck: ${b.name}` : b.limited_by === 'dependencies' ? 'Limited by dependencies' : 'No bottleneck'), h('div', {}, b.summary)),
       chain.length > 0 && h('div', { class: 'wi-chain', title: '→ dependency · ⇢ waited for an instrument' }, h('span', { class: 'muted' }, 'Critical chain: '), chain),
+      r.failures?.length > 0 && h('div', { class: 'wi-failures' },
+        h('strong', {}, '⚡ Failures when simulated'), h('ul', {}, r.failures.map((f) => h('li', {}, f))),
+        !sim && h('div', { class: 'hint' }, 'The plan above assumes no failures. Simulate this scenario (and the baseline) to see what they cost.')),
       sim && h('div', { class: 'wi-sim' },
         h('div', {}, `Simulated ${clock(sim.makespan_s)} (${sim.status}${sim.ok === false ? ', with failures' : ''})`,
           sim.vs_plan_s != null && `, ${signed(sim.vs_plan_s)} against the plan.`),
+        sim.injected?.length > 0 && h('div', { class: sim.vs_baseline_s > 0.5 || sim.failed ? 'text-error' : 'text-ok' },
+          sim.vs_baseline_s != null ? `The failures cost ${signed(sim.vs_baseline_s)} against the baseline run (${clock(baseSim.makespan_s)})` : 'Simulate the baseline to see what the failures cost',
+          sim.failed || sim.skipped ? `; ${sim.failed} operation(s) failed, ${sim.skipped} skipped.` : '; every operation finished.'),
+        (Object.keys(sim.recoveries || {}).length > 0 || sim.downtime_s > 0) && h('div', { class: 'hint' },
+          Object.keys(sim.recoveries || {}).length ? `Recovery: ${Object.entries(sim.recoveries).map(([a, n]) => `${a} ${n}`).join(', ')}` : '',
+          sim.retried ? ` · ${sim.retried} operation(s) retried` : '', sim.downtime_s > 0 ? ` · instruments down ${clock(sim.downtime_s)}` : ''),
         sim.overruns.length > 0 && h('div', { class: 'text-warning' }, 'Took longer than planned: ',
           sim.overruns.map((o) => `${o.operation_id} ${clock(o.simulated_s)} instead of ${clock(o.planned_s)}`).join(', ')),
         h('div', { class: 'button-row tight' },
@@ -243,16 +260,21 @@ export class WhatIfView {
         h('button', { class: 'link-btn', onclick: () => { this.suggestions = null; this.render(); } }, 'hide')),
       h('div', { class: 'hint' }, s.summary),
       s.suggestions.length === 0 ? h('div', { class: 'hint' }, 'Nothing new to suggest: the scenarios already cover it.')
-        : s.suggestions.map((sg) => h('div', { class: `wi-sg ${sg.helps ? 'helps' : ''}` },
+        : s.suggestions.map((sg, i) => [
+          sg.kind === 'risk' && s.suggestions[i - 1]?.kind !== 'risk' && h('div', { class: 'section-title' }, 'Risks to test',
+            h('span', { class: 'muted' }, ' failures of the bottleneck: simulate them to see what they cost and what recovery saves')),
+          h('div', { class: `wi-sg ${sg.helps ? 'helps' : ''} ${sg.kind}`, dataset: { kind: sg.kind || 'improvement' } },
           h('span', { class: 'wi-sg-name' }, sg.scenario.name),
-          h('span', { class: `num ${sg.helps ? 'text-ok' : 'muted'}` }, sg.helps ? `−${clock(sg.gain_s)} (${pct(sg.gain_s / s.baseline.makespan_s)})` : 'no gain'),
+          h('span', { class: `num ${sg.helps ? 'text-ok' : 'muted'}` }, sg.kind === 'risk' ? 'simulate' : sg.helps ? `−${clock(sg.gain_s)} (${pct(sg.gain_s / s.baseline.makespan_s)})` : 'no gain'),
           h('span', { class: 'wi-sg-why' }, sg.scenario.rationale,
             ...sg.result.issues.filter((i) => i.severity !== 'info').map((i) => h('span', { class: 'text-warning' }, ` ▲ ${i.message}`))),
-          h('button', { class: 'btn', onclick: () => this.keep(sg) }, 'Keep as scenario'))));
+          h('button', { class: 'btn', onclick: () => this.keep(sg) }, 'Keep as scenario'))]).flat().filter(Boolean));
   }
 
   // Scenario editor. Blank fields keep the baseline's value.
   renderEditor() {
+    // Built once per edit: re-rendering (a resize, a reload) keeps what was typed.
+    if (this.editing.form) return this.editing.form;
     const x = this.experiment();
     const scenario = this.editing.scenario;
     const v = scenario.variation;
@@ -306,10 +328,26 @@ export class WhatIfView {
                   .map((i) => h('option', { value: i.id, selected: v.assignments[role.id] === i.id }, i.name)))),
               h('td', {}, h('input', { type: 'number', name: `factor:${role.id}`, min: 5, max: 2000, step: 1, placeholder: '100',
                 value: v.duration_factors[role.id] != null ? Math.round(v.duration_factors[role.id] * 100) : '' })))))))),
+      this.failureEditor().el,
       h('div', { class: 'button-row tight' },
         h('button', { type: 'button', class: 'btn subtle', onclick: () => { this.editing = null; this.render(); } }, 'Cancel'),
         h('button', { type: 'submit', class: 'btn primary' }, this.editing.id ? 'Save scenario' : 'Add scenario')));
+    this.editing.form = form;
     return form;
+  }
+
+  // The scenario's failures (simulation only), kept for the whole edit so re-rendering keeps what was typed.
+  failureEditor() {
+    if (!this.editing.failures) {
+      const x = this.experiment();
+      const added = (this.editing.scenario.variation.add_instruments || []).length;
+      const instruments = (this.lab?.instruments || []).filter((i) => this.editor.definition(i.definition_id)?.category !== 'furniture');
+      this.editing.failures = new FailureEditor({
+        experiment: x, instruments, plan: this.editing.scenario.variation.failures,
+        title: `Failures when simulated${added ? ' (instruments of the lab; added copies cannot be chosen here)' : ''}`,
+      });
+    }
+    return this.editing.failures;
   }
 
   variationFrom(form) {
@@ -322,8 +360,11 @@ export class WhatIfView {
     const previous = this.editing.scenario.variation;
     v.durations = { ...(previous.durations || {}) };
     const named = new Map(previous.add_instruments.map((a) => [a.copy_of, a.name]));
+    const failures = this.editing.failures?.value();
+    if (failures) v.failures = failures;
     for (const el of form.elements) {
       if (!el.name || !el.name.includes(':')) continue;
+      if (el.closest('.fe')) continue;
       const [kind, id] = el.name.split(/:(.*)/s);
       if (kind === 'param' && el.value !== '') {
         v.parameters[id] = el.dataset.type === 'boolean' ? el.value === 'true' : Number(el.value);
@@ -351,11 +392,17 @@ export class WhatIfView {
 
   async save(form) {
     const x = this.experiment();
+    let variation;
+    try {
+      variation = this.variationFrom(form);
+    } catch (e) {
+      return this.handlers.toast(e.message, 'error'); // the user's input (an unreadable time), not a fault
+    }
     await this.handlers.guarded(async () => {
       const body = {
         name: form.elements.namedItem('name').value.trim(),
         description: form.elements.namedItem('description').value,
-        variation: this.variationFrom(form),
+        variation,
         source: this.editing.scenario.source === 'generated' ? 'generated' : 'user',
         rationale: this.editing.scenario.rationale || '',
       };
@@ -433,7 +480,8 @@ export class WhatIfView {
   renderRecordings() {
     const c = this.recordings;
     const side = (tag, s) => h('tr', {},
-      h('td', {}, h('strong', {}, tag)), h('td', {}, s.name, s.scenario && h('span', { class: 'badge' }, `scenario ${s.scenario}`)),
+      h('td', {}, h('strong', {}, tag)), h('td', {}, s.name, s.scenario && h('span', { class: 'badge' }, `scenario ${s.scenario}`),
+        s.injected?.length > 0 && h('span', { class: 'badge warn', title: s.injected.join('\n') }, `⚡ ${s.injected.length} injected`)),
       h('td', { class: 'mono' }, s.recording_id), h('td', {}, `v${s.experiment_version}`), h('td', {}, s.status),
       h('td', { class: 'num' }, clock(s.duration_s)), h('td', { class: 'num' }, clock(s.planned_s)), h('td', { class: 'num' }, clock(s.total_wait_s)),
       h('td', { class: 'num' }, s.events),

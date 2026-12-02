@@ -17,6 +17,7 @@ from labsim.whatif.compare import (
   ScenarioComparison,
   Suggestion,
   Suggestions,
+  attach_simulation_deltas,
   compare_recordings,
   compare_scenarios,
   evaluate_scenario,
@@ -28,6 +29,6 @@ from labsim.whatif.store import ScenarioStore
 __all__ = [
   "AddedInstrument", "Bottleneck", "ChainStep", "Derived", "LaneSummary", "Overrun", "RecordingComparison", "Scenario",
   "ScenarioComparison", "ScenarioResult", "ScenarioStore", "SimulatedSummary", "Suggestion", "Suggestions", "Variation",
-  "baseline_dispatch", "compare_recordings", "compare_scenarios", "critical_chain", "derive", "evaluate",
+  "attach_simulation_deltas", "baseline_dispatch", "compare_recordings", "compare_scenarios", "critical_chain", "derive", "evaluate",
   "evaluate_scenario", "new_scenario_id", "simulated_summary", "suggest",
 ]

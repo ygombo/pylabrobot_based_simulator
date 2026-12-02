@@ -27,6 +27,10 @@ IR has to become the thing that drives it.
 
 ## 2. Target architecture
 
+The architecture as built (packages, contracts, data layout, invariants, performance,
+compatibility, extension points) is documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The diagram below is the plan it grew from.
+
 ```
                         ┌──────────────────────── labsim.app (FastAPI + browser UI) ─────────────────────┐
                         │ workspace (3D) · library · properties · workflow/Gantt · timeline · assistant │
@@ -45,8 +49,8 @@ IR has to become the thing that drives it.
                                 └──────► labsim.planning (M4) ── deterministic schedule
                                                   │
                                                   ▼
-                                   labsim.engine (M6) ── sim clock, states, events ──► labsim.recording (M8)
-                                                  │                                     .labrec, snapshots
+  labsim.failures (M11) ─ failure plan ─► labsim.engine (M6) ── sim clock, states, events ──► labsim.recording (M8)
+  (injected faults, recovery policy)              │                                     .labrec, snapshots
                                                   │                                          │
                                                   │                                labsim.playback (M9)
                                                   │                                seek, windows, timeline
@@ -83,8 +87,8 @@ Rules that every milestone keeps:
 | 8 | Recording engine | **Done** |
 | 9 | Playback engine | **Done** |
 | 10 | What-if analysis and optimization | **Done** |
-| 11 | Failure simulation | Next |
-| 12 | Integration and refinement | Not started |
+| 11 | Failure simulation | **Done** |
+| 12 | Integration and refinement | **Done** |
 
 ### Milestone 1: what was built
 
@@ -826,8 +830,297 @@ Rules that every milestone keeps:
     but cannot be saved into the experiment, whose results must come from the experiment as
     it is.
 
+### Milestone 11: what was built
+
+- **`labsim.failures`**: failure plans and the decisions the engine asks for while it runs.
+  - **`FailurePlan`** (`models.py`) is data, recorded with the run (`RecordingConfig.failures`):
+    - `instrument`: an instrument goes down at a time, for a while or for the rest of the run.
+      The operation running on it is interrupted.
+    - `operation`: an operation fails on its first n attempts, as it starts (default: nothing
+      done) or part way through (the work done until then stays done).
+    - `delay`: an operation starts late, and/or runs longer.
+    - `shortage`: a liquid (in wells, or in a dispenser's bottle) or a tip rack holds less
+      than the protocol needs, from the start.
+    - `random`: a failure rate per attempt and a delay rate per operation, optionally limited to
+      operation types. Each decision draws from a generator seeded by (run seed, operation,
+      attempt), so it does not depend on the order things happen in.
+    - `recovery`: retries (n, after a delay), switching to another capable instrument while one
+      is down, waiting for repairs (or not), an operator replenishing what ran out after a
+      delay, and on a final failure either skipping what depends on it (as before) or aborting.
+  - `check_plan` (`injector.py`) says what does not fit an experiment and its lab: unknown
+    instruments, operations or resources, labware that cannot run short, duplicates.
+  - `describe_plan` / `describe_recovery` give one line per failure and the policy in words,
+    for runs, recordings, scenarios and the UI.
+- **Injection in the engine** (`engine/runner.py`), at the points it already had:
+  - **Instruments down:** the dispatcher (`planning.Dispatcher`) knows instruments that are down
+    until a time. Feasibility treats them as blockers. The engine cancels the operation running
+    on one, and the executors clean up after an interrupted operation: tips on the head are
+    lost, the gripper is emptied, and a plate in transit stays where it was. A heater-shaker
+    that goes down stops shaking and its heater turns off, so after the repair it heats up
+    again.
+  - **Retry:** `Dispatcher.abort` frees the instruments without ending the operation and undoes
+    the plate holds the attempt started, so a retried move does not leave a ghost plate. A
+    retried transfer takes fresh tips from the same rack. It never takes the tips a later step
+    is planned to use.
+  - **Failover:** with `switch_instrument`, `Dispatcher.enable_failover` adds the other capable
+    lab instruments per role. While a role's instrument is down, an operation moves to one of
+    them, unless a plate of its group is on the failed one (it cannot move on). The rest of
+    the plate follows the switch, so its moves and incubation go to the same instrument.
+  - **Shortages are physical:**
+    - A liquid in wells starts with less, and PyLabRobot's own volume tracking fails the step
+      that needs more.
+    - A tip rack starts with fewer tips, and tip tracking fails the pick-up.
+    - Bottles are counted by the engine.
+    - Any such failure, injected or not, is reported as `resource.exhausted`. Retrying one
+      without a replenishment is pointless, so it is not retried.
+  - **Delays** hold an operation back once it could start, and add time after its work.
+  - **New event types** appear only in runs with a failure plan or a failure of their own:
+    - `instrument.failed` / `instrument.recovered`
+    - `operation.attempt_failed`, `operation.delayed`
+    - `resource.shortage` / `resource.exhausted` / `resource.replenished`
+    - `recovery`, with an action (retry, switch, wait, replenish, abort)
+    - `operation.started` / `completed` / `failed` carry `attempt` when it is not the first
+  - `RunResult` gains `attempts`, `recoveries`, `downtime` and `injected`.
+  - **A run without a failure plan is unchanged, event for event.** This was checked against
+    runs recorded before the change. The one exception is a run whose own liquid runs out: it
+    now also reports `resource.exhausted` before `operation.failed`.
+  - **Fixed on the way:** an operation with an `earliest_start_s` now starts on time while other
+    operations run. Before, it started when something else finished, later than the plan.
+  - **Fixed on the way:** a run's makespan is when the run ends. A run can end waiting, for
+    example for a repair it then cannot use, so its last event may come after the last
+    operation ends.
+- **State, recording and playback:**
+  - `SimState` (and the browser's mirror) knows down instruments and their fault, retrying and
+    delayed operations, attempts, recovery count and resource states.
+  - Recordings carry the plan (`config.failures`), and the metadata and library summary count
+    the injected failures. Searching the library for "failures" finds such runs.
+  - Playback timelines show:
+    - each failed attempt as a "retried" interval on its lanes
+    - instrument downtime (`Timeline.downtime`), with a lane even for an instrument that did
+      no work
+    - markers for every failure and recovery event
+    - the injected plan
+  - Playback reconstructs a failing run exactly. At the end of the recording its state equals
+    the live run's.
+- **What-if:**
+  - `Variation.failures`: a scenario can carry a failure plan. It is checked against the
+    scenario's own lab, so an added copy can fail.
+  - Plans never include failures. The scenario says so in its notes, and its plan equals the
+    baseline's unless it changes something else.
+  - Simulating the scenario injects them. `SimulatedSummary` reports injected failures, failed
+    and skipped operations, retried operations, recovery decisions by action, downtime, and
+    `vs_baseline_s`: what the failures cost against the baseline's simulation.
+  - Scenarios with failures are never recommended.
+  - A baseline simulation must be failure-free: a run with injected failures is not the
+    baseline's.
+  - `suggest` adds two **risks** of the bottleneck, failing for 30 minutes halfway through its
+    longest planned operation: one without recovery, one with (retry, switch, replenish).
+    Simulating both shows what the failure costs and what recovery saves.
+  - Recording comparisons report injected failures, retried operations and downtime per side,
+    and draw downtime and failed attempts in both Gantt charts.
+- **API:**
+  - `POST /api/experiments/{id}/runs` takes `failures` (422 when it does not fit).
+  - `RunInfo.injected` and `RunInfo.recovery` describe the run's failures.
+  - A run with injected failures cannot be saved into the experiment (409).
+  - Scenario runs inject their scenario's failures.
+- **CLI:** `python -m labsim.failures example | check ID PLAN.json | run ID PLAN.json [--seed]
+  [--json]`. `run` simulates the experiment with and without the plan in-process, and reports
+  the cost, what failed and every recovery decision.
+- **UI:**
+  - **Simulation tab:** a **Failures** button opens the failure editor. Add instrument-down,
+    operation-failure, delay and shortage rows, set random rates and the recovery policy, and
+    type times as h:mm:ss. The button shows the count. Unreadable times are refused before
+    anything runs. During and after a run:
+    - the log names failures and recovery decisions
+    - the instrument list shows DOWN with the fault
+    - the as-run Gantt draws downtime bands and failed attempts
+    - the results list the injected failures, the recovery decisions, the retried operations
+      and the total downtime
+    - such runs are tagged ⚡ in the runs list and have no Save button
+  - **3D:** a down instrument is outlined in red, glows red, and is labelled "down (reason)".
+    This works live and in playback.
+  - **Playback:** red downtime bands on the lanes, failed attempts, failure and recovery
+    markers, and a "⚡ n injected" tag in the header.
+  - **What-if:**
+    - the scenario editor has the same failure editor ("Failures when simulated")
+    - failure scenarios are tagged ⚡ and show "same plan" against the baseline
+    - their Simulated column shows the cost against the baseline run
+    - their details list the failures and say what they cost and how the run recovered
+    - suggestions list "Risks to test" separately
+  - **Library:** ⚡ tags on recordings with injected failures.
+- **Found while building it:**
+  - On the 2-plate absorbance assay, the heater-shaker down for 10 minutes at 11:40 costs about
+    21 minutes, not 10. The interrupted incubation is retried, but the shaker lost its heat
+    while down and has to warm up again first.
+  - The bottleneck risk (down 30 minutes during the preheat) costs 35 minutes.
+  - A transfer interrupted after aspirating cannot simply be retried: the reagents are
+    provisioned exactly, so the retry runs out. That shows as `resource.exhausted`, and the run
+    recovers only with a replenishment. Real protocols need a dead-volume margin for retries
+    to work.
+
+### Milestone 11 design decisions
+
+48. **Failures are simulated, not planned.** Plans stay failure-free and deterministic. Injecting
+    failures into the planner would duplicate the engine's semantics (interruptions, reheating,
+    plates stuck on an instrument) with estimates that drift from them. The cost of a failure
+    is measured: the simulated run with it against the simulated run without it.
+49. **A failure plan is data, recorded with the run.** It is checked like any other input, can
+    be replayed, compared and stored in a scenario, and every decision is a function of the
+    plan, the seed, the operation and the attempt.
+50. **Consequences come from the physics where it exists.** A shortage lowers what is really in
+    the wells and racks, so PyLabRobot's own tracking raises the error. A failed heater-shaker
+    really cools. Interrupted work stays partly done. The engine invents only what has no
+    model: when an instrument fails, and when an operator replenishes something.
+51. **Recovery is conservative and explicit.** It does exactly what the policy allows: retry,
+    switch, wait, replenish, then skip or abort. Every decision is an event. A plate on a
+    failed instrument cannot move on, and retries never take resources planned for other steps.
+52. **Clean runs are untouched.** New event types and result fields appear only when there is
+    something to report. The reference runs recorded before the change are reproduced event for
+    event, which keeps every recording, comparison and test from earlier milestones valid.
+53. **Runs with injected failures are evidence, not results.** Like scenario runs, they are
+    recorded, compared and played back, but never saved into the experiment.
+
+### Milestone 12: what was built
+
+The specification asks for six things: integrate all modules, improve the UX, improve
+performance, complete the automated testing, verify backward compatibility, and document the
+architecture. Each started from measurement or inspection, not a guess.
+
+- **Integration:**
+  - **The assistant knows the analysis.**
+    - Its context now carries the what-if bottleneck and critical chain, the stored scenarios
+      with their planned and simulated times, and recent runs, including injected failures and
+      what failed.
+    - Before, it called the busiest instrument "the bottleneck". Milestone 10 showed that is
+      often wrong, so the planner line now says "busiest instrument", and bottleneck questions
+      are answered from the critical chain.
+  - **The assistant proposes what-if scenarios** (a new `propose_scenario` intent, nullable
+    `scenario` in the closed output schema):
+    - The variation travels as a JSON string. The app validates it with the same `Variation`
+      schema, `derive` and planning as a user's scenario. A broken one is sent back to the
+      model with the app's reason, like any unusable proposal.
+    - The card shows the app's planned result, never the model's numbers, with the analysis's
+      warnings.
+    - "Add to What-if" stores it (source `ai`, rationale kept, re-checked against the latest
+      version) and opens it in the What-if tab, tagged AI. Nothing is changed or simulated.
+  - **One command line:** `labsim` (also `python -m labsim`) with `app`, `experiments`, `run`,
+    `check`, `recording`, `whatif` and `failures`.
+    - `labsim run` plans, simulates and records a run through exactly the app's code path,
+      now shared in `runs_api.start_experiment_run`. It can inject failures (`--failures`) and
+      save results (`--save`). Its runs appear in the app.
+    - `labsim check` verifies a data directory, read-only. Problems are damage: unreadable
+      files, and recordings failing their checksums or snapshot replay. Warnings are meaning:
+      layouts with errors, experiments that do not validate, stored schedules this planner
+      would make differently, scenarios that no longer apply.
+- **Backward compatibility:**
+  - The previous versions wrote real data directories themselves: Milestone 8 (commit 8a69b1e)
+    and Milestone 10 (f932919), through `tests/fixtures/compat/make_fixture.py` run from git
+    worktrees of those commits. This version opens them in `tests/test_compat.py`.
+  - **Found and fixed:** every old recording failed verification. Milestone 11's
+    per-operation attempt counter counted every `operation.started`, but snapshots written
+    before it have no such field, so replay no longer matched them. Attempt numbers now come
+    only from the events that carry them (retries), and clean runs fold exactly as before.
+  - **Verified:** this version re-runs the old experiment version and reproduces the old
+    run event for event. Re-planning reproduces the stored schedules, and old archives stay
+    byte-identical.
+  - `.gitignore` had `runs/` (meant for the top-level example logs), which would have dropped
+    the fixtures' run records from git. It is anchored to the root now (`/runs/`).
+- **Performance:** measured on synthetic campaigns of 24 to 384 plates (a profile first, then
+  each fix), with every optimization checked to change nothing:
+  - **Planner:** readiness is tracked incrementally. An operation found blocked is not
+    re-checked until time moves, because starting one never frees an instrument. Each blocked
+    operation's blocker is recorded once per instant, and wait attribution is cached. 104 plans
+    (every template and plate count, objective, allocation, plus what-if scenarios and synthetic
+    campaigns) are identical before and after. 1,152 operations: 2.5 s → 1.3 s.
+  - **Engine:** the same per-instant skip, readiness counters in the live dispatcher, and the
+    run's plan passed in instead of re-planned in the child. Reference runs and 32 failure runs
+    are identical event for event. 1,152 operations: 4.6 s → 1.6 s.
+  - **Recordings:**
+    - A snapshot by time now needs at least 50 events since the last one (`min_events`).
+      Long, sparse runs had a snapshot almost every event: 758 for a 4,610-event run.
+    - Snapshots are parsed lazily: opening reads positions only.
+    - Verify compares states directly.
+    - The 4,610-event recording: 5.1 MB → 0.8 MB, write 8.5 s → 1.2 s, first open 5 s →
+      0.1 s, verify 6.7 s → 0.9 s. A full app run of it: 16.6 s → 5.8 s.
+    - The format is unchanged. Old recordings, with many snapshots, still open, and the
+      compatibility tests prove it.
+- **UX:** an audit of every view at 1366×768 on a fresh data directory, with screenshots:
+  - The header no longer clips its right-hand buttons: it compacts below 1500 px and scrolls
+    rather than clipping if the window is narrower still.
+  - The bottom panel's default is a share of the window (28%, 150 to 280 px) instead of 150 px,
+    which left about three table rows on a laptop.
+  - Long units (`1/(M*cm)`) no longer overlap the provenance tags.
+  - The "bottleneck" and "added" tags in utilization rows wrap instead of being cut.
+  - The scenario editor keeps what was typed when the panel re-renders (a resize used to
+    rebuild the form from the stored scenario).
+- **Automated testing:**
+  - `tests/test_integration.py` is one journey through every module, over HTTP and the CLI,
+    on a fresh data directory. It also runs `labsim check` against damage: an edited archive,
+    an unreadable run record, a stale scenario.
+  - `tests/test_compat.py` covers the two old data directories.
+  - `tests/test_performance.py` is mostly structural, so it does not flake: snapshot counts,
+    lazy opening, and generous time limits. Run directly, it prints the benchmark.
+  - Assistant scenario tests.
+  - Smoke checks for the assistant's scenarios, the editor, and the laptop layout.
+  - A CI workflow (`.github/workflows/tests.yml`) runs the Python and browser tests on push.
+- **Documentation:** `docs/ARCHITECTURE.md` covers invariants, packages and layering (derived
+  from the imports), data flow, contracts (IR, events, `.labrec`, failure plans, variations,
+  assistant output), the data directory, interfaces, performance, compatibility rules, tests,
+  and extension points.
+
+### Milestone 12 design decisions
+
+54. **Compatibility is tested against data the old versions wrote themselves,** not against
+    data this version imitates. Fixtures come from the old commits' own code paths, and the
+    test demands more than "it opens": verification, exact replays, exact re-runs, and
+    untouched bytes.
+55. **Derived state changes only on events that say so.** A state field that counts or infers
+    from ordinary events silently changes what old recordings fold to. Explicit event data
+    keeps every old stream folding the same.
+56. **Optimizations prove they change nothing.** Each speed-up was compared against reference
+    outputs captured before it: 104 plans, the reference runs, and 32 failure runs. Remaining
+    costs that are inherent (explaining waits needs a blocker per instant) are documented, not
+    hidden.
+57. **The assistant reasons from the analysis, never alongside it.** It gets the what-if
+    bottleneck, scenarios and simulation outcomes as context. It may propose scenarios, but
+    the app plans them, and only the app's numbers are shown.
+58. **One code path per action.** The app and the CLI start and save runs through the same
+    functions, so a headless run is indistinguishable from one started in the browser.
+59. **A data directory can be checked without the app.** `labsim check` separates damage
+    (problems, exit 1) from drift in meaning (warnings), so it is useful both after an upgrade
+    and in CI.
+
 ### Files
 
+- Milestone 12:
+  - New: `src/labsim/__main__.py` (the `labsim` command), `src/labsim/check.py`,
+    `docs/ARCHITECTURE.md`, `tests/test_compat.py`, `tests/test_integration.py`,
+    `tests/test_performance.py`, `tests/fixtures/compat/` (`m8`, `m10`, `make_fixture.py`),
+    `.github/workflows/tests.yml`.
+  - Changed:
+    - `planning/planner.py` (linear dispatch loop, attribution cache, live readiness counters)
+    - `engine/runner.py` (per-instant skip, `predicted`), `engine/process.py` (the run's plan
+      to the child), `engine/events.py` (`attempt` from events)
+    - `recording/format.py` (`min_events`), `reader.py` (lazy `Snapshots`, direct state
+      comparison), `store.py`, `playback/session.py`, `app/recordings_api.py`
+    - `ai/schema.py`, `context.py` and `assistant.py` (what-if context, scenario proposals),
+      `app/assistant_api.py`, `app/server.py`
+    - `app/runs_api.py` (shared `start_experiment_run` / `save_run_results`), `app/__main__.py`
+    - static: `assistant.js`, `main.js`, `whatif.js`, `experiments.js`, `player.js`,
+      `playback.js`, `app.css`
+    - `pyproject.toml` (`labsim` script), `.gitignore`
+    - tests: `test_assistant.py`, `test_failures.py`, `tests/ui/fake_ai_server.py`, `smoke.mjs`
+- Milestone 11: new `src/labsim/failures/*` (models, injector, `__main__`),
+  `src/labsim/app/static/js/failures.js` (failure editor), `tests/test_failures.py`. Changed
+  `engine/runner.py` (injection, recovery, timed events), `engine/executors.py` (attempts,
+  spare tips on retry, interruption clean-up, faults), `engine/events.py` (new events in the
+  state), `engine/process.py` (failure plans in runs), `planning/planner.py` (down
+  instruments, failover, `abort`), `recording/format.py` and `store.py` (plan in the config,
+  injected count, search), `playback/session.py` (attempts, downtime, markers),
+  `whatif/scenario.py`, `analysis.py` and `compare.py` (failures in scenarios, simulated cost,
+  risks), `app/runs_api.py`, `app/whatif_api.py`, `static/js/simulation.js`, `whatif.js`,
+  `player.js`, `playback.js`, `schedule.js` (downtime and retried bars), `viewport.js` (down
+  instruments), `recordings.js`, `app.css`, `tests/ui/smoke.mjs`.
 - Milestone 10: new `src/labsim/whatif/*` (scenario, analysis, compare, store, `__main__`),
   `src/labsim/app/whatif_api.py`, `src/labsim/app/static/js/whatif.js`, `tests/test_whatif.py`.
   Changed `planning/planner.py` (`waited_for`, pooled lower bound), `engine/process.py`
@@ -893,20 +1186,27 @@ Rules that every milestone keeps:
 
 ```bash
 .venv/bin/pip install -e ".[dev]"
-.venv/bin/labsim-app                       # http://127.0.0.1:8000, data in ./data
-.venv/bin/labsim-app --port 9000 --data-dir /path/to/labs
+.venv/bin/labsim app                       # http://127.0.0.1:8000, data in ./data (labsim-app also works)
+.venv/bin/labsim app --port 9000 --data-dir /path/to/labs
+.venv/bin/labsim run EXPERIMENT_ID --save  # plan, simulate, record (and save results) without the browser
+.venv/bin/labsim check --data-dir data     # verify a data directory (after an upgrade or a copy)
 
-.venv/bin/python -m pytest                 # 223 tests: simulator, twin, IR, workflow, planning, assistant, engine, recording, playback, what-if, API
-cd tests/ui && npm install && npm test     # headless Chrome, 112 checks (needs Chrome; scripted assistant)
+.venv/bin/python -m pytest                 # 253 tests: units, golden runs, compatibility, integration, performance guards
+cd tests/ui && npm install && npm test     # headless Chrome, 126 checks (needs Chrome; scripted assistant)
+.venv/bin/python tests/test_performance.py # benchmark: 24, 96 and 384 plates
 .venv/bin/python -m labsim.recording verify data/recordings/rec_….labrec
 .venv/bin/python -m labsim.recording timeline data/recordings/rec_….labrec
 .venv/bin/python -m labsim.recording compare data/recordings/rec_A.labrec data/recordings/rec_B.labrec
 .venv/bin/python -m labsim.whatif experiments          # then: compare EXPERIMENT_ID, suggest EXPERIMENT_ID
+.venv/bin/python -m labsim.failures example > plan.json   # then: check / run EXPERIMENT_ID plan.json
 
 # Experiment IR from the command line
 .venv/bin/python examples/simple_experiment.py --config examples/configs/six_point_curve.json --export-ir six.json
 .venv/bin/python examples/simple_experiment.py --experiment six.json
 ```
+
+`python -m labsim ...` works without reinstalling. The `labsim` script appears after
+`pip install -e .` is run again.
 
 The assistant needs Anthropic credentials: `export ANTHROPIC_API_KEY=...` or `ant auth login`,
 then start the app. `LABSIM_AI=off` disables it, and `LABSIM_AI_MODEL` / `LABSIM_AI_EFFORT`
@@ -981,8 +1281,8 @@ protocol template. Existing data directories get the experiments added.
     properties (`fluorescence_rfu_per_um` in its properties); templates don't set them yet.
   - Step backward is not possible in a live run. Playback (M9) steps both ways through the
     recording.
-  - Runs are not failure-injected yet (M11); failures come from the physics (empty wells,
-    overflows, out-of-range settings).
+  - Besides the physics (empty wells, overflows, out-of-range settings), failures come from a
+    failure plan (M11).
 
 - Visual simulation (M7):
   - Labware positions are a grid on the instrument's top face, not deck sites or incubator
@@ -998,9 +1298,10 @@ protocol template. Existing data directories get the experiments added.
   - Import accepts up to 200 MB per file.
 
 - Playback (M9):
-  - The server reads a whole recording into memory to build a session (cached for sealed
-    recordings). The browser only ever holds a window. This is fine for realistic recordings,
-    and a recording of millions of events would want an index into the archive instead.
+  - The server reads a whole recording's events into memory to build a session (cached for
+    sealed recordings). Snapshots are parsed only when a seek needs one (M12), and the browser
+    only ever holds a window. A recording of millions of events would want an index into the
+    archive instead.
   - The timeline is drawn from the whole recording's timeline (operations, transfers, markers),
     not windowed. That's a few hundred items for real protocols.
   - Firmware commands are events, so stepping event by event walks through them too. The log
@@ -1027,27 +1328,47 @@ protocol template. Existing data directories get the experiments added.
   - The comparison plans each scenario on every request, which takes milliseconds per scenario
     and is fine for the 50 an experiment may hold.
 
-## 6. Next: Milestone 11, failure simulation
+- Failure simulation (M11):
+  - Failures are known in advance (a plan) or drawn at random per attempt. There is no model of
+    wear or mean time between failures per instrument.
+  - Faults are modelled physically for heater-shakers (heat and shaking stop). Other
+    instruments simply stop working; a reader's or liquid handler's internal state is not
+    damaged.
+  - A plate on a failed instrument stays there until the repair. There is no manual rescue (an
+    operator carrying it to another instrument).
+  - Recovery is per policy for the whole run. There is no per-operation or per-instrument policy.
+  - Interrupting a liquid-handling step mid-aspiration leaves PyLabRobot's volume trackers as
+    the simulator left them. The interrupted attempt's liquid is lost with its tips, which is
+    realistic, but the exact split per well is the simulator's.
+  - Switching instruments uses capable instruments of the lab. A virtual role (no lab
+    instrument) has nothing to switch to.
+  - The failure editor in the scenario form lists the lab's instruments. Instruments a scenario
+    adds get their ids when it is derived, so failing them is set through the API (the server
+    checks the plan against the scenario's lab).
+  - Risk suggestions fail only the bottleneck, for 30 minutes. Other instruments and durations
+    are set in the editor.
 
-From the specification: instrument failure, operation failure, resource shortage, delayed
-operations and basic recovery scenarios. Building on what exists:
+## 6. Outstanding work and recommended next steps
 
-1. **Failure models as data:** a `FailurePlan` in a run's configuration (recorded with the run).
-   It lists failures by instrument (down from t, for a duration), by operation (fails on
-   attempt n, with an error), by delay (an operation starts or runs late), and by shortage (a
-   reagent or tip rack runs out). It is seeded, so a failing run replays deterministically.
-2. **The engine injects them** at the points it already has: instrument availability in the
-   dispatcher, operation execution (`execute_operation`), and resource draws (volume and tip
-   tracking). Failures become events of their own type (`instrument.failed`,
-   `operation.delayed`, `resource.exhausted`), so recordings, playback markers and the
-   timeline show them without special cases.
-3. **Basic recovery:** retry an operation (n times, after a delay), and move to another
-   capable instrument (the pool allocation already knows the alternatives). Otherwise skip
-   what depends on the failure, as today. A recovery policy is part of the failure plan, and
-   every recovery decision is an event.
-4. **What-if integration:** a scenario can carry a failure plan ("incubator 1 down for 2 h at
-   t = 3 h"). The comparison shows the cost of a failure and what recovery saves, and suggests
-   scenarios for the riskiest instrument (the bottleneck).
-5. **Tests:** failures are deterministic under a seed; a run without a failure plan is
-   unchanged event for event; recovery reaches the same results as a clean run when an
-   alternative exists; playback reconstructs failing runs exactly.
+All twelve milestones of the specification are done. What remains, most valuable first:
+
+1. **Live AI sessions.** The assistant, including scenario proposals, has been tested only
+   with scripted backends: there are no credentials on the development machine. Run the first
+   real sessions with `ant auth login` and tune the system prompt against them. An eval set of
+   real requests (create, modify, what-if) would make prompt changes measurable.
+2. **CI.** The workflow file is written but has not run yet: it runs on the first push. Check
+   that the browser job finds Chrome on the runner, and keep the screenshots it uploads.
+3. **Operation forms.** Operation parameters are still edited as JSON (checked by the server).
+   Forms generated from `/api/operation-types` would finish the editor, and with them
+   template-free experiments could be built in the UI.
+4. **Physical fidelity where it matters next:**
+   - per-side access zones and robot reach (stored but not checked)
+   - gripper and arm kinematics for moves
+   - deck sites and incubator slots
+   - failure models for more instrument kinds
+5. **Larger campaigns.** Planning 1,000+ operations takes seconds, because explaining waits
+   records a blocker per waiting operation per instant. If campaigns of thousands of plates
+   matter, record blockers only when they change.
+6. **Hardware boundary.** The specification keeps hardware execution as an explicit opt-in
+   adapter. It does not exist yet. When it is built, it must be a separate entry point that
+   never reuses simulation runs, scenarios or failure plans (docs/ARCHITECTURE.md, section 10).

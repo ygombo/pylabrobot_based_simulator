@@ -21,6 +21,7 @@ The AI may suggest objectives; only this code decides times. Same input, same pl
 
 from __future__ import annotations
 
+import heapq
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Mapping, Optional, Set, Tuple
@@ -181,6 +182,12 @@ class _Planner:
       self.issues.append(Issue(severity=Severity.INFO, code="planned_unassigned",
                                message="planned with virtual instruments for unassigned roles: " + ", ".join(unassigned)))
     self.sticky: Dict[Tuple[Optional[str], str], str] = {}
+    # Live execution with failures (labsim.engine): instruments down until a time (inf = for the
+    # rest of the run), and, with failover, other capable instruments per role.
+    self.down: Dict[str, float] = {}
+    self.alternates: Dict[str, List[str]] = {}
+    self._switching: Dict[Tuple[str, str], str] = {}
+    self.switches: List[Tuple[str, str, str, str]] = []  # (op, role, from, to), drained by the engine
 
     # Plate holds from the workflow, with the instance decided when they start.
     self.holds_by_start: Dict[Optional[str], List] = defaultdict(list)
@@ -193,6 +200,13 @@ class _Planner:
     self.end: Dict[str, float] = {}
     self.ready: Dict[str, float] = {}
     self.blocked: Dict[str, List[Tuple[float, Optional[Tuple[str, str, float]]]]] = defaultdict(list)
+    self._attribution: Dict[str, Tuple[int, Dict[str, List]]] = {}
+    # Live execution: dependencies not yet completed, per operation (ready_candidates).
+    self._unfinished = {n.id: len(set(n.dependencies)) for n in wf.nodes}
+    self._dependents: Dict[str, List[str]] = defaultdict(list)
+    for n in wf.nodes:
+      for d in set(n.dependencies):
+        self._dependents[d].append(n.id)
     self.placed: Dict[str, List[str]] = {}
     self.group_start: Dict[Optional[str], float] = {}
     self.group_rank = {}
@@ -205,14 +219,43 @@ class _Planner:
     if role not in self.roles:
       return []
     group = self.ops[op_id].group
-    if self.allocation != "pool" or group is None:
-      return [self.assigned[role]]
     key = (group, role)
-    if key in self.sticky:
-      return [self.sticky[key]]
-    pool = self.pools[role]
-    # Least busy first; the assigned instance wins ties.
-    return sorted(pool, key=lambda iid: (self.instances[iid].busy_total, iid != self.assigned[role], iid))
+    if key in self.sticky:  # pool allocation, or a plate that moved to another instrument (failover)
+      options = [self.sticky[key]]
+    elif self.allocation != "pool" or group is None:
+      options = [self.assigned[role]]
+    else:
+      pool = self.pools[role]
+      # Least busy first; the assigned instance wins ties.
+      options = sorted(pool, key=lambda iid: (self.instances[iid].busy_total, iid != self.assigned[role], iid))
+    if self.alternates and all(iid in self.down for iid in options) and not self._holds_group(options, group):
+      spare = [iid for iid in self.pools[role] + self.alternates.get(role, []) if iid not in self.down]
+      if spare:
+        spare.sort(key=lambda iid: (self.instances[iid].busy_total, iid))
+        self._switching[(op_id, role)] = options[0]
+        return spare
+    return options
+
+  def _holds_group(self, instances: List[str], group: Optional[str]) -> bool:
+    """Whether a plate of this group is on one of these instruments (then it cannot move on)."""
+    if group is None:
+      return False
+    return any(until is not None and self.ops[until].group == group
+               for iid in instances for _, until, _ in self.active_holds.get(iid, []))
+
+  def enable_failover(self, layout: Optional[LabLayout], definitions: Mapping[str, InstrumentDefinition]) -> None:
+    """Live execution: while a role's instrument is down, other capable instruments may take
+    over (labsim.failures recovery). They become instances of the run."""
+    if layout is None:
+      return
+    needs = role_requirements(self.x)
+    for role in self.x.instruments:
+      caps, types = needs[role.id]
+      spare = [c for c in rank_candidates(layout, definitions, caps, types) if c not in self.pools[role.id]]
+      for iid in spare:
+        self.instance(iid).roles.add(role.id)
+      if spare:
+        self.alternates[role.id] = spare
 
   def _hold_instance(self, hold, chosen: Dict[str, str]) -> str:
     if hold.role in chosen:
@@ -243,7 +286,9 @@ class _Planner:
           best = None
           break
         exclusive = not (shared and inst.capacity is not None and inst.capacity > 1)
-        if role in node.occupancy.acquires and not self._has_room(iid, op_id):
+        if iid in self.down:
+          blocker = (iid, "down", self.down[iid])
+        elif role in node.occupancy.acquires and not self._has_room(iid, op_id):
           held = ", ".join(lw for lw, _, _ in self.active_holds[iid])
           blocker = (iid, f"full (holding {held})", float("inf"))
         elif exclusive and inst.busy_until > t + EPS:
@@ -281,6 +326,11 @@ class _Planner:
     used = []
     for role, iid in chosen.items():
       inst = self.instances[iid]
+      switched_from = self._switching.pop((op_id, role), None)
+      if switched_from is not None and switched_from != iid:
+        self.switches.append((op_id, role, switched_from, iid))
+        if self.ops[op_id].group is not None:
+          self.sticky[(self.ops[op_id].group, role)] = iid  # the rest of the plate follows
       if self.allocation == "pool" and self.ops[op_id].group is not None:
         self.sticky.setdefault((self.ops[op_id].group, role), iid)
       if iid in used:
@@ -310,6 +360,9 @@ class _Planner:
 
   def complete(self, op_id: str, t: float) -> None:
     """Live execution: the operation ended at t; its instruments are free from now on."""
+    if op_id not in self.end:
+      for c in self._dependents.get(op_id, []):
+        self._unfinished[c] -= 1
     self.end[op_id] = t
     self._account(op_id, self.start[op_id], t)
     for iid in self.placed[op_id]:
@@ -317,6 +370,21 @@ class _Planner:
       if inst.busy_with == op_id:
         inst.busy_until = t
     self.finish_holds(t)
+
+  def abort(self, op_id: str, t: float) -> None:
+    """Live execution: an attempt ended at t without finishing the operation, which will be
+    tried again. Its instruments are free; the plates it was bringing in never arrived."""
+    start = self.start.pop(op_id)
+    self._account(op_id, start, t)
+    for iid in self.placed[op_id]:
+      inst = self.instances[iid]
+      if inst.busy_with == op_id:
+        inst.busy_until = t
+    incoming = {(h.labware, h.until_operation) for h in self.holds_by_start.get(op_id, [])}
+    for iid, holds in self.active_holds.items():
+      self.active_holds[iid] = [h for h in holds if not ((h[0], h[1]) in incoming and h[2] == start)]
+    for (o, role) in [k for k in self._switching if k[0] == op_id]:
+      self._switching.pop((o, role))
 
   def prepare(self) -> None:
     """Holds of labware that starts on an instrument."""
@@ -332,7 +400,7 @@ class _Planner:
     out = []
     for o in pending:
       deps = self.nodes[o].dependencies
-      if all(d in self.end and self.end[d] <= t + EPS for d in deps):
+      if self._unfinished.get(o, 0) == 0 if self.live else all(d in self.end and self.end[d] <= t + EPS for d in deps):
         ready = max([self.ops[o].constraints.earliest_start_s or 0.0] + [self.end[d] for d in deps])
         self.ready.setdefault(o, ready)
         if ready <= t + EPS:
@@ -364,36 +432,73 @@ class _Planner:
   # The simulation.
 
   def run(self) -> None:
+    """Simulate the plan. Equivalent to rescanning every pending operation and re-checking every
+    candidate after each start, but linear in practice: readiness is tracked as dependencies
+    start (their end times are then known), and an operation found blocked at an instant stays
+    blocked until time moves on, because starting an operation never frees an instrument. Each
+    blocked operation's blocker is recorded once per instant, as it stands when nothing more
+    can start (what the wait attribution needs)."""
     self.prepare()
     pending = list(self.wf.order)
+    in_pending = set(pending)
     deps = {o: self.nodes[o].dependencies for o in pending}
     earliest = {o: self.ops[o].constraints.earliest_start_s or 0.0 for o in pending}
+    children: Dict[str, List[str]] = defaultdict(list)
+    unmet: Dict[str, int] = {}
+    for o in pending:
+      unique = set(deps[o])
+      unmet[o] = len(unique)
+      for d in unique:
+        children[d].append(o)
+    released: Dict[str, Tuple[float, float]] = {}  # dependencies started: (when they all end, ready)
+
+    def release(o: str) -> None:
+      ends = [self.end[d] for d in deps[o]]
+      released[o] = (max(ends, default=0.0), max([earliest[o]] + ends))
+
+    for o in pending:
+      if unmet[o] == 0:
+        release(o)
+    times = [e for e in earliest.values() if e > EPS]  # instants something may change
+    heapq.heapify(times)
     t = 0.0
     while pending:
       self.finish_holds(t)
+      blocked_now: Dict[str, Tuple[int, Optional[Tuple[str, str, float]]]] = {}  # op -> (starts so far, blocker)
+      starts = 0
       progressed = True
       while progressed:
         progressed = False
         candidates = []
-        for o in pending:
-          if all(d in self.end and self.end[d] <= t + EPS for d in deps[o]):
-            ready = max([earliest[o]] + [self.end[d] for d in deps[o]])
+        for o, (deps_end, ready) in released.items():
+          if deps_end <= t + EPS:
             self.ready.setdefault(o, ready)
-            if ready <= t + EPS:
+            if ready <= t + EPS and o not in blocked_now:
               candidates.append(o)
         for o in sorted(candidates, key=self.key(t)):
           ok, blocker, chosen = self.feasible(o, t)
           if ok:
             self.begin(o, t, chosen)
             pending.remove(o)
+            in_pending.discard(o)
+            del released[o]
+            heapq.heappush(times, self.end[o])
+            starts += 1
+            for c in children.get(o, []):
+              unmet[c] -= 1
+              if unmet[c] == 0 and c in in_pending:
+                release(c)
             progressed = True
             break
-          self.blocked[o].append((t, blocker))
+          blocked_now[o] = (starts, blocker)
+      for o in sorted(blocked_now, key=self.index.get):  # the blocker once nothing more can start
+        seen, blocker = blocked_now[o]
+        self.blocked[o].append((t, blocker if seen == starts else self.feasible(o, t)[1]))
       if not pending:
         break
-      future = [e for e in self.end.values() if e > t + EPS]
-      future += [earliest[o] for o in pending if earliest[o] > t + EPS]
-      if not future:
+      while times and times[0] <= t + EPS:
+        heapq.heappop(times)
+      if not times:
         def why(o: str) -> str:
           if not self.blocked[o] or self.blocked[o][-1][1] is None:
             return "waiting"
@@ -405,7 +510,7 @@ class _Planner:
           message=f"no operation can start: {waiting}{' ...' if len(pending) > 4 else ''}. Plates hold "
                   "instruments each other needs; add a dependency or capacity"))
         break
-      t = min(future)
+      t = heapq.heappop(times)
     self.finish_holds(float("inf"))
     for iid, holds in self.active_holds.items():  # labware that never leaves
       for labware, until, started in holds:
@@ -414,6 +519,14 @@ class _Planner:
   def attribution(self, op_id: str) -> Dict[str, List]:
     """The wait of an operation split by what held it back: instance id (or 'priority') ->
     [seconds, descriptions], by how long each was the blocker that frees up last."""
+    cached = self._attribution.get(op_id)
+    if cached is not None and cached[0] == len(self.blocked.get(op_id, [])):
+      return cached[1]
+    result = self._attribute(op_id)
+    self._attribution[op_id] = (len(self.blocked.get(op_id, [])), result)
+    return result
+
+  def _attribute(self, op_id: str) -> Dict[str, List]:
     start, ready = self.start[op_id], self.ready[op_id]
     samples = [(t, b) for t, b in self.blocked.get(op_id, []) if t >= ready - EPS]
     per_instance: Dict[str, List] = {}
