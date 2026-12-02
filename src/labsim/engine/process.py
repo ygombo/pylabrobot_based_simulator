@@ -121,6 +121,8 @@ class RunInfo(BaseModel):
   result: Optional[Dict[str, Any]] = None
   saved_version: Optional[int] = Field(default=None, description="Experiment version the results were saved to")
   recording_id: Optional[str] = Field(default=None, description="The session's recording (labsim.recording)")
+  scenario_id: Optional[str] = Field(default=None, description="What-if scenario simulated (labsim.whatif), if any")
+  scenario_name: Optional[str] = None
 
 
 class Run:
@@ -202,14 +204,19 @@ class RunManager:
 
   def start(self, experiment: Dict[str, Any], layout: Optional[Dict[str, Any]], definitions: List[Dict[str, Any]],
             objective: str, allocation: Optional[str], seed: int, speed: Optional[float],
-            workflow: Optional[Dict[str, Any]] = None, plan: Optional[Dict[str, Any]] = None) -> Run:
+            workflow: Optional[Dict[str, Any]] = None, plan: Optional[Dict[str, Any]] = None,
+            scenario: Optional[Dict[str, Any]] = None) -> Run:
+    """Start a recorded session. `scenario` ({id, name, variation}) marks a what-if run: the
+    experiment and layout passed are the scenario's copies, never the stored ones."""
     from labsim.recording import RecordingConfig
     run_id = f"run_{uuid.uuid4().hex[:10]}"
     writer = self.recordings.begin(run_id, experiment, layout, definitions, workflow, plan,
-                                   RecordingConfig(objective=objective, allocation=allocation, seed=seed, speed=speed))
+                                   RecordingConfig(objective=objective, allocation=allocation, seed=seed, speed=speed,
+                                                   scenario=scenario))
     info = RunInfo(id=run_id, experiment_id=experiment["id"], version=experiment["version"],
                    lab_id=experiment.get("lab_id"), objective=objective, allocation=allocation, seed=seed,
-                   speed=speed, created_at=datetime.now(timezone.utc), recording_id=writer.metadata.recording_id)
+                   speed=speed, created_at=datetime.now(timezone.utc), recording_id=writer.metadata.recording_id,
+                   scenario_id=(scenario or {}).get("id"), scenario_name=(scenario or {}).get("name"))
     run = Run(info, self.dir / run_id)
     run.writer = writer
     run.dir.mkdir(parents=True)

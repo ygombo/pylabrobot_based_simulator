@@ -53,6 +53,8 @@ class PlannedOperation(BaseModel):
   waited_s: float
   instruments: List[str]
   explanation: str
+  waited_for: Dict[str, float] = Field(default_factory=dict,
+                                       description="Wait attributed to what held it back: instance id -> seconds ('priority': other operations went first)")
 
 
 class Interval(BaseModel):
@@ -409,6 +411,23 @@ class _Planner:
       for labware, until, started in holds:
         self.hold_log[iid].append(Interval(start_s=started, end_s=max(self.end.values(), default=0.0), labware=labware))
 
+  def attribution(self, op_id: str) -> Dict[str, List]:
+    """The wait of an operation split by what held it back: instance id (or 'priority') ->
+    [seconds, descriptions], by how long each was the blocker that frees up last."""
+    start, ready = self.start[op_id], self.ready[op_id]
+    samples = [(t, b) for t, b in self.blocked.get(op_id, []) if t >= ready - EPS]
+    per_instance: Dict[str, List] = {}
+    if start - ready <= EPS:
+      return per_instance
+    for k, (t, blocker) in enumerate(samples):
+      until = samples[k + 1][0] if k + 1 < len(samples) else start
+      key = blocker[0] if blocker else "priority"
+      entry = per_instance.setdefault(key, [0.0, []])
+      entry[0] += until - t
+      if blocker and blocker[1] not in entry[1]:
+        entry[1].append(blocker[1])
+    return per_instance
+
   def explanation(self, op_id: str) -> str:
     start, ready = self.start[op_id], self.ready[op_id]
     deps = self.nodes[op_id].dependencies
@@ -422,16 +441,7 @@ class _Planner:
       why_ready = "ready from the start"
     if start - ready <= EPS:
       return f"{why_ready}; started immediately"
-    # Attribute the wait to blockers by how long each was the one holding it back.
-    samples = [(t, b) for t, b in self.blocked.get(op_id, []) if t >= ready - EPS]
-    per_instance: Dict[str, List] = {}
-    for k, (t, blocker) in enumerate(samples):
-      until = samples[k + 1][0] if k + 1 < len(samples) else start
-      key = blocker[0] if blocker else "priority"
-      entry = per_instance.setdefault(key, [0.0, []])
-      entry[0] += until - t
-      if blocker and blocker[1] not in entry[1]:
-        entry[1].append(blocker[1])
+    per_instance = self.attribution(op_id)
     parts = []
     for key, (seconds, whats) in sorted(per_instance.items(), key=lambda kv: -kv[1][0]):
       if seconds <= EPS:
@@ -468,6 +478,7 @@ def plan(
       start_s=round(p.start[op_id], 6), end_s=round(p.end[op_id], 6), ready_s=round(p.ready[op_id], 6),
       waited_s=round(p.start[op_id] - p.ready[op_id], 6), instruments=p.placed[op_id],
       explanation=p.explanation(op_id),
+      waited_for={k: round(v[0], 6) for k, v in p.attribution(op_id).items() if v[0] > EPS},
     ))
   makespan = max(p.end.values(), default=0.0)
 
@@ -497,6 +508,9 @@ def plan(
       plate_wait[o.group] += o.waited_s
   bottleneck = lanes[0] if lanes else None
   bound = wf.makespan_lower_bound_s
+  if allocation == "pool":  # a role's work can be shared by every instrument in its pool
+    shared = [r.busy_s / max(1, len(p.pools.get(r.role, []))) for r in wf.requirements.roles]
+    bound = max([wf.dependency_bound_s] + shared)
   metrics = PlanMetrics(
     makespan_s=makespan, lower_bound_s=bound,
     gap_to_bound=(makespan - bound) / bound if bound else 0.0,

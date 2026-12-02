@@ -83,7 +83,8 @@ class ExperimentView(BaseModel):
   validation: ExperimentReport
 
 
-def build_router(twin: TwinStore, store: ExperimentStore) -> APIRouter:
+def build_router(twin: TwinStore, store: ExperimentStore, on_delete=None) -> APIRouter:
+  """`on_delete(experiment_id)` removes what is stored beside an experiment (its what-if scenarios)."""
   router = APIRouter(prefix="/api")
 
   def view(experiment: Experiment) -> ExperimentView:
@@ -222,6 +223,8 @@ def build_router(twin: TwinStore, store: ExperimentStore) -> APIRouter:
   @router.delete("/experiments/{experiment_id}", status_code=204)
   def delete(experiment_id: str) -> Response:
     store.delete(experiment_id)
+    if on_delete is not None:
+      on_delete(experiment_id)
     return Response(status_code=204)
 
   return router

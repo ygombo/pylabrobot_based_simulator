@@ -1,4 +1,6 @@
 // 3D workspace. Renders the lab from editor state; user gestures become editor mutations.
+// In read-only mode (playback of a recording) it renders a layout model of its own instead (the
+// recorded lab, not the editor's), and gestures only select: nothing can be moved or dropped.
 // World frame = lab frame: millimetres, Z up, floor at z = 0 (see labsim/twin/models.py).
 
 import * as THREE from 'three';
@@ -33,6 +35,7 @@ export class Viewport {
     this.simBusy = new Map(); // instance id -> operation text, while a simulation frame is shown
     this.simLabware = new Map(); // labware id -> { group, size }
     this.simFrame = null;
+    this.readOnly = null; // { model, onPick } while a recording is played back
     this.showLabels = true;
     this.snap = true;
     this.mode = 'translate';
@@ -88,11 +91,37 @@ export class Viewport {
     this.renderer.setAnimationLoop(() => this.render());
   }
 
+  // The layout shown: the editor's lab, or the read-only model of a recording being played back.
+  get model() {
+    return this.readOnly?.model || this.editor;
+  }
+
+  showReadOnly(model, { onPick } = {}) {
+    this.readOnly = { model, onPick };
+    this._rebuild();
+  }
+
+  exitReadOnly() {
+    if (!this.readOnly) return;
+    this.readOnly = null;
+    this._rebuild();
+  }
+
+  _rebuild() {
+    this.gizmo.detach();
+    for (const entry of this.objects.values()) this._dispose(entry);
+    this.objects.clear();
+    if (!this.model.lab) return this.environment.clear();
+    this.buildEnvironment();
+    this.sync();
+    this.frame('iso');
+  }
+
   // Scene building.
 
   buildEnvironment() {
     this.environment.clear();
-    const ws = this.editor.lab.workspace;
+    const ws = this.model.lab.workspace;
     const { width_mm: W, depth_mm: D, height_mm: H } = ws;
 
     const floor = new THREE.Mesh(
@@ -136,15 +165,15 @@ export class Viewport {
   }
 
   _instanceKey(instance) {
-    const dims = this.editor.dimensions(instance);
-    const definition = this.editor.definition(instance.definition_id);
-    return JSON.stringify([dims, this.editor.color(instance), instance.name, definition?.ports, instance.state]);
+    const dims = this.model.dimensions(instance);
+    const definition = this.model.definition(instance.definition_id);
+    return JSON.stringify([dims, this.model.color(instance), instance.name, definition?.ports, instance.state]);
   }
 
   _buildInstance(instance) {
-    const dims = this.editor.dimensions(instance);
-    const definition = this.editor.definition(instance.definition_id);
-    const color = new THREE.Color(this.editor.color(instance));
+    const dims = this.model.dimensions(instance);
+    const definition = this.model.definition(instance.definition_id);
+    const color = new THREE.Color(this.model.color(instance));
     const group = new THREE.Group();
     group.userData.instanceId = instance.id;
 
@@ -194,7 +223,7 @@ export class Viewport {
   }
 
   sync() {
-    const lab = this.editor.lab;
+    const lab = this.model.lab;
     if (!lab) return;
     const present = new Set();
     for (const instance of lab.instruments) {
@@ -246,9 +275,9 @@ export class Viewport {
   }
 
   refreshHighlights() {
-    const selected = new Set(this.editor.selection);
+    const selected = new Set(this.model.selection);
     for (const [id, { mesh, edges, label }] of this.objects) {
-      const severity = this.issueSeverity.get(id);
+      const severity = this.readOnly ? undefined : this.issueSeverity.get(id); // layout issues are the editor's
       // Errors stay visible when selected; selection also tints the body.
       const highlighted = this.highlighted.has(id);
       const busy = this.simBusy.has(id);
@@ -261,7 +290,7 @@ export class Viewport {
       if (!busy) mesh.material.emissiveIntensity = 1;
       label.element.classList.toggle('highlighted', highlighted);
       label.element.classList.toggle('sim-busy', busy);
-      const name = this.editor.instance(id)?.name || id;
+      const name = this.model.instance(id)?.name || id;
       label.element.textContent = busy ? `${name} · ${this.simBusy.get(id)}` : name;
       label.element.classList.toggle('selected', selected.has(id));
       label.element.classList.toggle('has-error', severity === 'error');
@@ -290,7 +319,7 @@ export class Viewport {
 
   frame(view = 'iso') {
     // Fit the workspace floor and everything standing in it.
-    const ws = this.editor.lab.workspace;
+    const ws = this.model.lab.workspace;
     const bounds = new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(ws.width_mm, ws.depth_mm, 0));
     for (const { mesh } of this.objects.values()) bounds.expandByObject(mesh);
     if (view === 'top') {
@@ -354,12 +383,16 @@ export class Viewport {
   }
 
   _applySnap() {
-    const grid = this.editor.lab?.workspace.grid_mm || 50;
+    const grid = this.model.lab?.workspace.grid_mm || 50;
     this.gizmo.setTranslationSnap(this.snap ? grid : null);
     this.gizmo.setRotationSnap(this.snap ? 15 * DEG : null);
   }
 
   _attachGizmo() {
+    if (this.readOnly) {
+      if (this.gizmo.object) this.gizmo.detach();
+      return;
+    }
     const id = this.editor.selection.length === 1 ? this.editor.selection[0] : null;
     const entry = id && this.objects.get(id);
     if (entry && this.gizmo.object !== entry.group) this.gizmo.attach(entry.group);
@@ -457,6 +490,12 @@ export class Viewport {
       if (moved > 4 || event.button !== 0) return;
       this._setPointer(event);
       const picked = this._pickInstance();
+      if (this.readOnly) {
+        this.readOnly.model.selection = picked ? [picked.id] : [];
+        this.refreshHighlights();
+        this.readOnly.onPick?.(picked?.id || null);
+        return;
+      }
       if (event.shiftKey && picked) this.editor.toggleSelect(picked.id);
       else this.editor.select(picked ? [picked.id] : []);
     });
@@ -480,7 +519,7 @@ export class Viewport {
     const canvas = this.renderer.domElement;
     canvas.addEventListener('dragover', (event) => {
       const definitionId = this.draggingDefinition;
-      if (!definitionId) return;
+      if (!definitionId || this.readOnly) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = 'copy';
       this._setPointer(event);
@@ -491,7 +530,7 @@ export class Viewport {
     canvas.addEventListener('drop', (event) => {
       const definitionId = event.dataTransfer.getData('application/x-labsim-definition') || this.draggingDefinition;
       this._hideGhost();
-      if (!definitionId) return;
+      if (!definitionId || this.readOnly) return;
       event.preventDefault();
       this._setPointer(event);
       const drop = this._dropPoint();
@@ -500,7 +539,7 @@ export class Viewport {
   }
 
   _snapPose({ point, z }) {
-    const grid = this.snap ? this.editor.lab.workspace.grid_mm : 1;
+    const grid = this.snap ? this.model.lab.workspace.grid_mm : 1;
     return { x_mm: Math.round(point.x / grid) * grid, y_mm: Math.round(point.y / grid) * grid, z_mm: z, rotation_deg: 0 };
   }
 
@@ -631,9 +670,9 @@ export class Viewport {
   // Where the index-th of n pieces of labware sits on an instrument: a grid over its top face.
   _slot(instanceId, index, n, kind) {
     const entry = instanceId && this.objects.get(instanceId);
-    const instance = instanceId && this.editor.instance(instanceId);
+    const instance = instanceId && this.model.instance(instanceId);
     if (!entry || !instance) return null;
-    const dims = this.editor.dimensions(instance);
+    const dims = this.model.dimensions(instance);
     const size = Viewport.LABWARE_SIZE[kind] || Viewport.LABWARE_SIZE.plate;
     const cellX = 140, cellY = 98, layerZ = 34;
     const cols = Math.max(1, Math.floor(dims.width_mm / cellX));

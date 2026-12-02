@@ -45,9 +45,15 @@ IR has to become the thing that drives it.
                                 └──────► labsim.planning (M4) ── deterministic schedule
                                                   │
                                                   ▼
-                                   labsim.engine (M6) ── sim clock, states, events ──► labsim.recording (M8/9)
-                                                  │                                     .labrec, snapshots,
-                                  ┌───────────────┴───────────────┐                     playback
+                                   labsim.engine (M6) ── sim clock, states, events ──► labsim.recording (M8)
+                                                  │                                     .labrec, snapshots
+                                                  │                                          │
+                                                  │                                labsim.playback (M9)
+                                                  │                                seek, windows, timeline
+                                                  │                                          │
+                 labsim.whatif (M10): scenarios on copies ── plan ── simulate ── compare ◄───┘
+                 (bottlenecks, generated scenarios, recording comparison)
+                                  ┌───────────────┴───────────────┐
                          simulation adapters               hardware adapter (explicit opt-in)
                          (labsim.backends, virtual)        (PyLabRobot real backends)
 ```
@@ -75,8 +81,10 @@ Rules that every milestone keeps:
 | 6 | Simulation engine | **Done** |
 | 7 | Visual simulation integration | **Done** |
 | 8 | Recording engine | **Done** |
-| 9 | Playback engine | Next |
-| 10–12 | What-if, failures, integration | Not started |
+| 9 | Playback engine | **Done** |
+| 10 | What-if analysis and optimization | **Done** |
+| 11 | Failure simulation | Next |
+| 12 | Integration and refinement | Not started |
 
 ### Milestone 1: what was built
 
@@ -619,8 +627,222 @@ Rules that every milestone keeps:
     (experiment, layout, definitions, workflow, plan), so it opens on an installation that has
     never seen the experiment.
 
+### Milestone 9: what was built
+
+- **`labsim.playback`**: `PlaybackSession` reconstructs a recorded session from the recording
+  alone. It never uses the experiment store, the lab store, the engine or an instrument.
+  - `state_at_seq(seq)` and `state_at_time(t)`: the nearest snapshot plus the events after it.
+    A position is a time and, when stepping event by event, the last event applied, because
+    several events often share one moment.
+  - `window(t0, t1, max_events)`: the state at `t0` and the events in `(t0, t1]`.
+    - Dense windows are cut after `max_events`, but never between events with the same time.
+    - `valid_to` (the time of the first event left out) says up to when the window is
+      exact. `t0` may be negative, which means before everything.
+  - `step(seq, t, direction, unit)`: the next or previous event (sequences are contiguous), or
+    the next or previous time an operation starts or ends.
+  - `timeline()`, which covers:
+    - instrument lanes (intervals, busy time) and operations with ready, start, end, waited,
+      status and error
+    - transfers (start and end of every plate move) and plate holds
+    - markers: failures and run failures are errors, skips and warnings are warnings, and
+      readings and run events are info
+    - every reading with its values, and the operation boundaries
+  - Interrupted recordings play up to where they stop. Operations still running at that point
+    end with the recording.
+- **API** (`/api/recordings/{id}/playback`): open (context, annotations, timeline, final
+  state), `/timeline`, `/window?t0&t1&max_events`, `/state?t=|seq=`, `/step?seq&t&direction&unit`.
+  Sessions over sealed recordings are cached (4 at a time) and forgotten on delete. A recording
+  still being written is read afresh on every request.
+- **CLI:** `python -m labsim.recording timeline FILE.labrec [--json]` prints the as-run timeline,
+  with waits, failures and warnings.
+- **UI:** opening a recording (from the library, or "play back" after a run) enters playback:
+  - **Read-only, from the recording:**
+    - The 3D viewport shows the recorded lab layout through a read-only model, not the
+      editor's lab. It stays there if the editor opens another lab.
+    - Instruments can be selected, but nothing moves, no gizmo appears and nothing can be
+      dropped.
+    - A "▶ PLAYBACK · read-only" banner sits on the viewport, and "Exit playback" restores the
+      editor's lab.
+  - **Windowed player:** `SimPlayer.openSource` plays from a `RecordingSource`. It fetches
+    windows of about two minutes of playback around the playhead (at least 600 simulated
+    seconds), and fetches the next window before the current one runs out. When a window is
+    late, the clock waits at the window's edge instead of showing a wrong state. The server
+    state is converted to the player's shape by `fromServerState`.
+  - **Transport:**
+    - Jump to start or end, previous/next operation boundary, previous/next event, and
+      play/pause.
+    - Stop (to before the first event), restart, and speeds 0.25× to 100× (plus 1000× and
+      3600× for long runs).
+    - A slider, a seek box (`1:02:03`, `62:03`, `3723`, `1h2m3s`), and an event counter.
+    - Keyboard: Space plays or pauses, ←/→ step by event, Shift+←/→ by operation, Home/End.
+  - **Interactive timeline:** lanes per instrument (operations coloured by plate, plates held
+    shown grey), rows per plate with hatched waits, a transfers row, an events row, and the
+    planned end. It zooms 1–256× and follows the cursor.
+    - Clicking the background seeks.
+    - Clicking an operation seeks to its start, highlights and focuses its instruments in 3D,
+      and shows its details: ready, ran, waited, and planned times with the planner's
+      explanation.
+    - Clicking a marker seeks to that exact event.
+    - Clicking a transfer seeks to the move and highlights both ends.
+  - Beside the timeline: instruments and labware at the cursor, the events around the cursor
+    (the current one highlighted, later ones dimmed, each clickable), and details of the
+    selection or of the event at the cursor, linking to its operation. The recorded results
+    appear at the end.
+- **Determinism checks:**
+  - The engine's live state after every event equals `state_at_seq`, and live states at
+    selected times equal `state_at_time`, for the 22-minute absorbance run and the 24-hour
+    fluorescence assay. Windows equal the live states over the range they cover.
+  - In the browser, the windowed player equals a full replay at 14 times and over 15 event
+    steps in both directions.
+
+### Milestone 9 design decisions
+
+39. **Positions are (time, event).** Time alone can't step through the five events that happen
+    at 0:00. The cap is cleared by anything that moves time (play, seek, scrub).
+40. **The server reconstructs, the browser folds.** The server sends a snapshot-based base
+    state plus a window of events, and the browser applies events with the same reducer it uses
+    live. Seeking costs one request; playing costs one request every couple of minutes of
+    playback.
+41. **Exact or waiting, never approximate.** A window states up to when it is exact
+    (`valid_to`). The player shows the last exact state and waits rather than guess.
+42. **Playback is a mode, not a copy of the editor.** The viewport renders a read-only layout
+    model (an `Editor` nobody edits), so the recorded lab is drawn by the same code as the live
+    one, and the editor's lab, selection and undo history are untouched.
+
+### Milestone 10: what was built
+
+- **`labsim.whatif`**: what-if analysis over an experiment. It never modifies the experiment or its lab.
+  - **Scenarios** (`scenario.py`): a scenario is the base experiment plus a `Variation`:
+    - objective and allocation
+    - protocol parameters (template protocols regenerate their operations)
+    - added instruments: copies of lab instruments, placed in free space next to the original
+      (on the same bench, or the floor if the bench is full) with the access clearance kept
+    - instruments out of service: roles bound to them move to the next capable instrument, or
+      the scenario gets an error
+    - role assignments
+    - duration factors per role, and durations per operation
+  - `derive()` applies a variation to in-memory copies through the same typed IR changes
+    (`labsim.ir.changes`) and placement rules as manual edits. Unknown instruments, roles,
+    operations or parameters are refused. Adding instruments switches to the instrument pool
+    unless the scenario says otherwise, because a copy only helps if plates may use it.
+  - **Evaluation** (`analysis.py`): plans the derived scenario and analyses the plan:
+    - utilization, the waiting each instrument causes, and the critical chain
+    - **Critical chain**: walk back from the operation that ends last. An operation that waited
+      continues the chain with the operation that freed the instrument it waited for; one that
+      did not wait continues with the dependency that finished last. The chain tiles the plan
+      from 0 to its end.
+    - **Bottleneck**: when the plan is as short as its dependency chain, *dependencies* limit
+      it, and more instruments cannot help. Otherwise the instrument the critical chain waits
+      for longest is the bottleneck.
+    - To support this, the planner now records per operation what it waited for
+      (`PlannedOperation.waited_for`, instance → seconds). The same attribution drives the
+      explanation text.
+  - **Comparison** (`compare.py`):
+    - `compare_scenarios`: baseline and scenarios, with deltas and a recommendation (shortest
+      feasible, then least waiting, then fewest added instruments). A scenario that no longer
+      applies (an operation it changes was removed) is reported as infeasible with the reason.
+    - `suggest`: generated scenarios aimed at the bottleneck, each planned so its gain is known:
+      another instrument like the bottleneck, sharing the bottleneck's work with capable idle
+      instruments already in the lab, and the other objectives. Variations already stored are
+      not suggested again, and nothing is stored.
+    - `compare_recordings`: two playback sessions side by side. Durations, waits, per-operation
+      start and duration deltas, per-instrument utilization, the first operation that differs,
+      and both timelines in the Gantt view's shape.
+  - **Store** (`store.py`): scenarios live in `data/scenarios/<experiment>.json`, beside the
+    experiment. Creating, editing or deleting one never makes an experiment version. Deleting
+    the experiment deletes its scenarios.
+  - Warns when an added copy misses a setup operation (`setup_not_repeated`). Example: the
+    absorbance protocol's `preheat` warms only the assigned heater-shaker.
+- **Scenario simulations:**
+  - A scenario can be simulated by the engine. The run gets the scenario's copies of the
+    experiment and lab, and is recorded like any run.
+  - `RunInfo.scenario_id/scenario_name`, `RecordingConfig.scenario` and
+    `RecordingMetadata.scenario_name` say which scenario a run is. These are optional fields,
+    so format version 1 is unchanged.
+  - Such runs cannot be saved into the experiment (409).
+  - Each scenario in a comparison carries its latest simulation: the simulated makespan, the
+    difference from the plan, and the operations that took clearly longer than planned.
+  - The planner's lower bound now accounts for pooled instruments: a role's work divided by
+    the instruments in its pool. Before, it could exceed what a pooled plan achieves.
+- **API:**
+  - `GET/POST /api/experiments/{id}/scenarios` and `PUT/DELETE .../scenarios/{sid}`. A
+    scenario is stored only if it applies (422 otherwise).
+  - `POST /api/experiments/{id}/whatif` `{version?, scenario_ids?}` compares them.
+  - `POST /api/experiments/{id}/whatif/suggest` generates scenarios.
+  - `POST /api/experiments/{id}/scenarios/{sid}/runs` simulates one.
+  - `GET /api/recordings/compare?a&b` compares two recordings.
+- **CLI:**
+  - `python -m labsim.whatif [--data-dir] experiments|compare ID|suggest ID [--json]`
+  - `python -m labsim.recording compare A.labrec B.labrec [--json]`
+- **UI:** a **What-if** tab in the bottom panel.
+  - **Scenario table:**
+    - baseline and scenarios with planned time, difference from the baseline, waiting,
+      bottleneck, warnings, and the latest simulation (with its difference from the plan)
+    - Simulate, Play back, Edit and Delete per row, and badges for suggested and best scenarios
+  - **New scenario / Edit:** an inline form.
+    - objective, allocation and the template's numeric and boolean parameters
+    - per lab instrument: copies to add, and an out-of-service box
+    - per role: the instrument to use and a duration percentage
+    - blank fields keep the baseline
+  - **Suggest improvements** lists the generated scenarios with their gain, rationale and
+    warnings, each with "Keep as scenario".
+  - **Selection details:**
+    - the bottleneck and the critical chain (→ dependency, ⇢ waited for an instrument)
+    - utilization per instrument, baseline against scenario, with "added" and "bottleneck" tags
+    - the baseline and scenario Gantt charts on one time scale
+    - the simulation result, with its overruns and "Compare with the baseline run"
+  - **Recording comparison:**
+    - the two recordings, the operations that differ (start and duration, A → B), utilization
+      A → B, and both as-run Gantt charts on one time scale
+    - opened from a scenario, or by ticking two recordings in the library and pressing
+      "Compare (2/2)"
+  - The library tags scenario recordings. The Simulation tab's run list names scenario runs and
+    opens them as playback, since they ran in a copy of the lab.
+- **Found on the first scenario simulation:**
+  - The plan says a second heater-shaker saves 4:43 on the 2-plate absorbance assay (22:29 →
+    17:46). The simulation took 26:41: the new shaker was never pre-heated, so plate 1's
+    incubation took 15:17 instead of 5:00.
+  - The comparison shows exactly that ("p1_incubate 15:17 instead of 5:00"), and the generated
+    scenario carries the `setup_not_repeated` warning. This is the reason for evaluating at two
+    levels.
+
+### Milestone 10 design decisions
+
+43. **A scenario is a variation, not a copy.** Stored scenarios hold only what they change, and
+    are applied to the experiment version being compared. They follow the experiment as it
+    evolves, and one that stops applying says why instead of silently comparing stale copies.
+44. **Variations go through the existing change and placement code.** A scenario is exactly as
+    valid as the manual edit it stands for. AI or generated scenarios get no special path, and
+    the base is copied, never edited.
+45. **The bottleneck comes from the plan's causality, not from utilization.** The busiest
+    instrument is often not the one that sets the end time. In the 24-hour assay the incubator
+    runs longest but the liquid handler causes the extra time. The critical chain and the
+    planner's wait attribution say which instrument the end time actually waited for. When
+    dependencies set the end time, the analysis says that more instruments cannot help.
+46. **Plan everything, simulate what matters.** Planning a scenario takes milliseconds;
+    simulating one takes seconds and is recorded. Both results sit side by side, and
+    differences between them are reported per operation, never averaged away.
+47. **Scenario runs are recordings, not results.** They are tagged, compared and played back,
+    but cannot be saved into the experiment, whose results must come from the experiment as
+    it is.
+
 ### Files
 
+- Milestone 10: new `src/labsim/whatif/*` (scenario, analysis, compare, store, `__main__`),
+  `src/labsim/app/whatif_api.py`, `src/labsim/app/static/js/whatif.js`, `tests/test_whatif.py`.
+  Changed `planning/planner.py` (`waited_for`, pooled lower bound), `engine/process.py`
+  (scenario runs), `recording/format.py` and `store.py` (scenario in config, metadata and
+  summaries), `playback/session.py` (config), `app/runs_api.py` (scenario runs are not saved),
+  `app/recordings_api.py` (`/compare`), `app/experiments_api.py` (scenarios go with their
+  experiment), `app/server.py`, `recording/__main__.py` (`compare`), `static/index.html`,
+  `main.js`, `recordings.js` (pick two to compare, scenario tags), `simulation.js` (scenario
+  runs), `app.css`, `tests/ui/smoke.mjs`.
+- Milestone 9: new `src/labsim/playback/*` (session), `src/labsim/app/static/js/playback.js`
+  (source, state adapter, read-only layout, timeline), `tests/test_playback.py`. Changed
+  `app/recordings_api.py` (playback endpoints, session cache), `recording/__main__.py`
+  (`timeline`), `static/js/player.js` (windows, (time, event) positions, transport, stepping),
+  `simulation.js` (playback mode), `viewport.js` (read-only mode), `app.css`,
+  `tests/ui/smoke.mjs`.
 - Milestone 8: new `src/labsim/recording/*` (format, reader, store, `__main__`),
   `src/labsim/app/recordings_api.py`, `src/labsim/app/static/js/recordings.js`,
   `tests/test_recording.py`. Changed `engine/process.py` (recording runs, atomic finish),
@@ -674,9 +896,12 @@ Rules that every milestone keeps:
 .venv/bin/labsim-app                       # http://127.0.0.1:8000, data in ./data
 .venv/bin/labsim-app --port 9000 --data-dir /path/to/labs
 
-.venv/bin/python -m pytest                 # 197 tests: simulator, twin, IR, workflow, planning, assistant, engine, recording, API
-cd tests/ui && npm install && npm test     # headless Chrome, 80 checks (needs Chrome; scripted assistant)
+.venv/bin/python -m pytest                 # 223 tests: simulator, twin, IR, workflow, planning, assistant, engine, recording, playback, what-if, API
+cd tests/ui && npm install && npm test     # headless Chrome, 112 checks (needs Chrome; scripted assistant)
 .venv/bin/python -m labsim.recording verify data/recordings/rec_….labrec
+.venv/bin/python -m labsim.recording timeline data/recordings/rec_….labrec
+.venv/bin/python -m labsim.recording compare data/recordings/rec_A.labrec data/recordings/rec_B.labrec
+.venv/bin/python -m labsim.whatif experiments          # then: compare EXPERIMENT_ID, suggest EXPERIMENT_ID
 
 # Experiment IR from the command line
 .venv/bin/python examples/simple_experiment.py --config examples/configs/six_point_curve.json --export-ir six.json
@@ -730,6 +955,9 @@ protocol template. Existing data directories get the experiments added.
     independently. Preheating only warms the assigned instrument.
   - Plans use the duration estimates. Measured durations arrive with the simulation engine (M6),
     which will close the loop.
+  - The lower bound divides a pooled role's work by its pool size. Roles that share one
+    instrument (a gripper on the liquid handler) still count separately, so it is a valid but
+    loose bound.
 
 - Assistant (M5):
   - Not exercised against the live API in development (no credentials on the development
@@ -751,8 +979,8 @@ protocol template. Existing data directories get the experiments added.
     and plate carriers). Labware the deck cannot hold makes the run fail with a message.
   - Simulated fluorescence and luminescence are background unless a reagent carries optical
     properties (`fluorescence_rfu_per_um` in its properties); templates don't set them yet.
-  - Step backward is not possible in a live run; it comes with playback (M9), where state is
-    rebuilt from events.
+  - Step backward is not possible in a live run. Playback (M9) steps both ways through the
+    recording.
   - Runs are not failure-injected yet (M11); failures come from the physics (empty wells,
     overflows, out-of-range settings).
 
@@ -761,30 +989,65 @@ protocol template. Existing data directories get the experiments added.
     slots; a liquid handler's deck layout is not drawn.
   - Motion is an arc between instrument tops. There is no gripper or robot-arm kinematics yet.
   - "Time left" uses the plan, so it is an estimate that ignores what the run has learned.
-  - Playback is in the browser from the event list; very long runs (tens of thousands of
-    events) would want snapshots (M8/M9).
+  - Live runs and runs opened from the runs list keep their whole event list in the browser;
+    recordings play back in windows (M9).
 
 - Recording (M8):
-  - The browser loads a recording's whole event list for playback. Server-side seeking
-    (`/state?t=`) exists, but the UI doesn't use it yet (M9), so very long recordings would
-    still be slow to open.
-  - No comparison between recordings yet (M10).
   - Archives are uncompressed in memory when read; fine for realistic sizes (a 2-plate run is
     about 17 kB), not designed for gigabyte recordings.
   - Import accepts up to 200 MB per file.
 
-## 6. Next: Milestone 9, playback engine
+- Playback (M9):
+  - The server reads a whole recording into memory to build a session (cached for sealed
+    recordings). The browser only ever holds a window. This is fine for realistic recordings,
+    and a recording of millions of events would want an index into the archive instead.
+  - The timeline is drawn from the whole recording's timeline (operations, transfers, markers),
+    not windowed. That's a few hundred items for real protocols.
+  - Firmware commands are events, so stepping event by event walks through them too. The log
+    hides them unless "firmware commands" is ticked.
+  - Plate motion in 3D is interpolated between a move's recorded start and end. There is no
+    kinematics yet (see M7).
+  - Runs opened from the runs list (not from a recording) keep the M7 review mode. Their
+    "play back" link opens the same session as a recording.
 
-1. Playback that scales: open a recording from its snapshots (`/state?t=`) and fetch events in
-   windows around the playhead, instead of loading everything.
-2. Complete controls: play, pause, resume, stop, restart, step forward and backward (event by
-   event, and operation by operation), jump to start or end, seek to a timestamp, and speeds
-   0.25×–100×.
-3. An interactive timeline: instrument activity lanes, operation intervals, labware transfers,
-   waits, errors, warnings and markers for events. Selecting an event seeks there, highlights
-   its instrument in 3D, shows the operation and the event details.
-4. A playback view that reconstructs everything from the recording alone (the layout from the
-   recording, not the lab store), read-only and clearly marked as playback. Playback never
-   talks to the engine or instruments.
-5. A determinism check: reconstructed states at selected timestamps equal the live run's states
-   (test).
+- What-if analysis (M10):
+  - Generated scenarios cover the bottleneck (one more instrument, sharing with idle capable
+    instruments) and the objectives. There is no search over combinations. Two more shakers,
+    or a shaker and a reader, are made by hand in the editor.
+  - Added instruments are copies of existing ones. Adding a model the lab does not have yet
+    means adding it to the lab (on a copy of the lab, if it is only a trial).
+  - Setup operations are not repeated for added copies; the analysis warns instead. The
+    absorbance protocol pre-heats only the assigned shaker, so its scenario simulates slower
+    than planned.
+  - Duration factors scale estimates. They do not change the physics of a simulation, so a
+    "2× faster reader" scenario simulates at the reader's real speed. Simulate only scenarios
+    whose changes the engine models (instruments, parameters, allocation, objective).
+  - The scenario form edits numeric and boolean template parameters. Lists (the absorbance dye
+    volumes) and per-operation durations can be set through the API.
+  - The comparison plans each scenario on every request, which takes milliseconds per scenario
+    and is fine for the 50 an experiment may hold.
+
+## 6. Next: Milestone 11, failure simulation
+
+From the specification: instrument failure, operation failure, resource shortage, delayed
+operations and basic recovery scenarios. Building on what exists:
+
+1. **Failure models as data:** a `FailurePlan` in a run's configuration (recorded with the run).
+   It lists failures by instrument (down from t, for a duration), by operation (fails on
+   attempt n, with an error), by delay (an operation starts or runs late), and by shortage (a
+   reagent or tip rack runs out). It is seeded, so a failing run replays deterministically.
+2. **The engine injects them** at the points it already has: instrument availability in the
+   dispatcher, operation execution (`execute_operation`), and resource draws (volume and tip
+   tracking). Failures become events of their own type (`instrument.failed`,
+   `operation.delayed`, `resource.exhausted`), so recordings, playback markers and the
+   timeline show them without special cases.
+3. **Basic recovery:** retry an operation (n times, after a delay), and move to another
+   capable instrument (the pool allocation already knows the alternatives). Otherwise skip
+   what depends on the failure, as today. A recovery policy is part of the failure plan, and
+   every recovery decision is an event.
+4. **What-if integration:** a scenario can carry a failure plan ("incubator 1 down for 2 h at
+   t = 3 h"). The comparison shows the cost of a failure and what recovery saves, and suggests
+   scenarios for the riskiest instrument (the bottleneck).
+5. **Tests:** failures are deterministic under a seed; a run without a failure plan is
+   unchanged event for event; recovery reaches the same results as a clean run when an
+   alternative exists; playback reconstructs failing runs exactly.

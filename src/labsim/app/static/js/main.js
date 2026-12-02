@@ -10,6 +10,7 @@ import { ScheduleView } from './schedule.js';
 import { SimPlayer } from './player.js';
 import { RecordingLibrary } from './recordings.js';
 import { SimulationView } from './simulation.js';
+import { WhatIfView } from './whatif.js';
 import { WorkflowView } from './workflow.js';
 
 const $ = (selector) => document.querySelector(selector);
@@ -287,6 +288,7 @@ function showTab(group, name) {
   for (const tab of nav.querySelectorAll('.tab')) tab.classList.toggle('active', tab.dataset.tab === name);
   for (const pane of nav.parentElement.querySelectorAll('.tab-body')) pane.hidden = pane.dataset.pane !== name;
   if (name === 'schedule') experiments.emit('plans');
+  if (name === 'whatif') whatIf.show();
 }
 for (const nav of document.querySelectorAll('.tabs')) {
   nav.addEventListener('click', (e) => {
@@ -349,6 +351,11 @@ const recordingLibrary = new RecordingLibrary($('#recordings-dialog'), {
     showTab('bottom', 'simulation');
     await simulation.openRecording(recordingId);
   },
+  onCompare: async (a, b) => {
+    $('#recordings-dialog').close();
+    showTab('bottom', 'whatif');
+    await whatIf.compareRecordings(a, b);
+  },
 });
 const simulation = new SimulationView($('#simulation'), experiments, editor, viewport, player, {
   toast, guarded,
@@ -356,7 +363,15 @@ const simulation = new SimulationView($('#simulation'), experiments, editor, vie
   onLibrary: () => recordingLibrary.open(),
 });
 $('#open-recordings').addEventListener('click', () => recordingLibrary.open());
+const whatIf = new WhatIfView($('#whatif'), experiments, editor, {
+  toast, guarded,
+  onPlayback: async (recordingId) => {
+    showTab('bottom', 'simulation');
+    await simulation.openRecording(recordingId);
+  },
+});
 window.labsim.library = recordingLibrary;
+window.labsim.whatIf = whatIf;
 window.labsim.simulation = simulation;
 window.labsim.player = player;
 

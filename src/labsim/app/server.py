@@ -34,7 +34,7 @@ from labsim.twin import (
   next_instance_id,
   validate_layout,
 )
-from labsim.app import assistant_api, recordings_api, runs_api
+from labsim.app import assistant_api, recordings_api, runs_api, whatif_api
 from labsim.recording import RecordingStore
 from labsim.engine.process import RunManager
 from labsim.app.experiments_api import build_router
@@ -102,6 +102,8 @@ def create_app(data_dir: Optional[Path] = None, seed: bool = True, assistant_bac
 
   recordings = RecordingStore(root)
   runs = RunManager(root, recordings)
+  from labsim.whatif import ScenarioStore
+  scenarios = ScenarioStore(root)
 
   @contextlib.asynccontextmanager
   async def lifespan(_: FastAPI):
@@ -111,13 +113,15 @@ def create_app(data_dir: Optional[Path] = None, seed: bool = True, assistant_bac
   app = FastAPI(title="labsim digital twin", version="0.3.0", lifespan=lifespan)
   app.state.store = store
   app.state.experiments = experiment_store
-  app.include_router(build_router(store, experiment_store))
+  app.include_router(build_router(store, experiment_store, on_delete=scenarios.delete_all))
   app.state.assistant = assistant_api.make_assistant(store, experiment_store, root, assistant_backend)
   app.include_router(assistant_api.build_router(app.state.assistant, store, experiment_store))
   app.state.runs = runs
   app.state.recordings = recordings
   app.include_router(runs_api.build_router(runs, store, experiment_store))
   app.include_router(recordings_api.build_router(recordings, store))
+  app.state.scenarios = scenarios
+  app.include_router(whatif_api.build_router(scenarios, runs, store, experiment_store))
 
   @app.exception_handler(NotFound)
   async def _not_found(request: Request, exc: NotFound) -> JSONResponse:

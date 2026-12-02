@@ -40,8 +40,9 @@ const browser = await puppeteer.launch({
 const page = await browser.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
-// 422 responses are expected where the test makes the server refuse a change.
-page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('status of 422')) errors.push(`console: ${m.text()}`); });
+// 422 and 409 responses are expected where the test makes the server refuse a change (an invalid
+// edit, saving a what-if scenario's run into the experiment).
+page.on('console', (m) => { if (m.type() === 'error' && !/status of (422|409)/.test(m.text())) errors.push(`console: ${m.text()}`); });
 page.on('dialog', (d) => d.accept());
 
 await page.goto(URL, { waitUntil: 'networkidle0' });
@@ -675,9 +676,175 @@ await page.screenshot({ path: `${OUT}/18-library.png` });
 await page.evaluate((id) => [...document.querySelectorAll(`#recordings-dialog tr[data-recording="${id}"] button`)].find((b) => b.textContent === 'Open')?.click(), target.id);
 await page.waitForFunction((id) => window.labsim.player.run?.recording_id === id, { timeout: 15000 }, target.id);
 await settle(600);
-const opened = await P(() => ({ events: window.labsim.player.events.length, end: window.labsim.player.end, dialog: document.querySelector('#recordings-dialog').open,
+const opened = await P(() => ({ events: window.labsim.player.source?.timeline.events, end: window.labsim.player.end, dialog: document.querySelector('#recordings-dialog').open,
   tab: !document.querySelector('#simulation').hidden }));
 check('opening a recording plays it back in the simulation view', opened.events === target.events && opened.end > 0 && !opened.dialog && opened.tab, JSON.stringify(opened));
+
+// ---- Milestone 9: playback ----
+const pbStart = await P(async (rid) => {
+  const p = window.labsim.player;
+  const ctx = p.source.context;
+  return {
+    banner: document.querySelector('.pb-banner')?.hidden === false ? document.querySelector('.pb-banner').textContent : '',
+    readOnly: !!window.labsim.viewport.readOnly,
+    shown: [...window.labsim.viewport.objects.keys()].sort().join(),
+    recorded: ctx.layout.instruments.map((i) => i.id).sort().join(),
+    windowed: p.events.length < p.source.timeline.events, requests: p.source.requests,
+    t: p.t, seq: p.seq, atZero: p.events.filter((e) => e.t === 0).length, // opens at 0:00 with what happens at 0:00
+    runs: (await (await fetch('/api/runs')).json()).length,
+    versions: (await (await fetch(`/api/experiments/${ctx.metadata.experiment_id}/history`)).json()).length,
+    lanes: document.querySelectorAll('#simulation .pb-label').length,
+    bars: document.querySelectorAll('#simulation .pb-bar').length,
+    markers: document.querySelectorAll('#simulation .pb-marker').length,
+    speeds: [...document.querySelectorAll('#simulation .pb-transport select option')].map((o) => Number(o.value)),
+  };
+}, target.id);
+check('playback is clearly marked and read-only', pbStart.banner.includes('PLAYBACK') && pbStart.banner.includes('read-only') && pbStart.readOnly, pbStart.banner);
+check('3D shows the lab layout from the recording', pbStart.shown === pbStart.recorded && pbStart.shown.length > 0, `${pbStart.shown} vs ${pbStart.recorded}`);
+check('playback loads windows of events, not the whole recording', pbStart.windowed && pbStart.requests >= 1 && pbStart.t === 0 && pbStart.seq === pbStart.atZero, JSON.stringify(pbStart));
+check('timeline has lanes, operation bars and event markers', pbStart.lanes >= 3 + 2 && pbStart.bars >= 20 && pbStart.markers >= 3, JSON.stringify(pbStart));
+check('playback speeds from 0.25x to 100x', [0.25, 0.5, 1, 2, 5, 10, 100].every((v) => pbStart.speeds.includes(v)), pbStart.speeds.join());
+await page.screenshot({ path: `${OUT}/19-playback.png` });
+
+// Determinism in the browser: the windowed player shows exactly the state a full replay gives.
+const det = await P(async (rid) => {
+  const { applyEvent, emptyState } = await import('/static/js/player.js');
+  const all = await (await fetch(`/api/recordings/${rid}/events`)).json();
+  const p = window.labsim.player;
+  const canon = (s) => JSON.stringify({
+    status: s.status, labware: s.labware, events: s.events, measurements: s.measurements.length, ok: s.ok ?? null,
+    moving: Object.fromEntries(Object.entries(s.moving).map(([k, m]) => [k, [m.from, m.to, m.op, m.start]])),
+    ops: Object.fromEntries(Object.entries(s.operations).map(([k, o]) => [k, [o.status, o.start ?? null, o.end ?? null]])),
+    inst: Object.fromEntries(Object.entries(s.instruments).map(([k, i]) => [k, [i.state, i.op ?? null, i.commands]])),
+  });
+  const wait = async () => { for (let i = 0; i < 100 && !p.covers(p.t, p.cap); i++) await new Promise((r) => setTimeout(r, 30)); };
+  const bad = [];
+  const times = [0, 0.1, 44.2, 300, 615, 615.5, 700, 999, 1300, 1335.9, p.end, 650, 20, 1200];
+  const before = p.source.requests;
+  for (const t of times) {
+    p.setTime(t);
+    await wait();
+    const full = emptyState();
+    for (const e of all) { if (e.t > t + 1e-9) break; applyEvent(full, e); }
+    if (canon(p.state()) !== canon(full)) bad.push(t);
+  }
+  // Event by event, both ways.
+  p.setTime(600);
+  await wait();
+  for (let k = 0; k < 15; k++) {
+    const e = await p.stepEvent(k < 10 ? 1 : -1);
+    const full = emptyState();
+    for (const x of all) { if (x.seq > e.seq) break; applyEvent(full, x); }
+    if (canon(p.state()) !== canon(full)) bad.push(`seq ${e.seq}`);
+  }
+  return { bad, refetched: p.source.requests - before, total: all.length };
+}, target.id);
+check('windowed playback reconstructs exactly the replayed state (times and events)', det.bad.length === 0 && det.refetched >= 2, JSON.stringify(det));
+
+// Transport controls.
+const tr = await P(async () => {
+  const p = window.labsim.player;
+  const click = (title) => [...document.querySelectorAll('#simulation .pb-transport button')].find((b) => b.title.startsWith(title)).click();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const out = {};
+  click('Stop'); await sleep(100);
+  out.stop = [p.t, p.seq];
+  click('Next event'); await sleep(200); click('Next event'); await sleep(200);
+  out.next2 = p.seq;
+  click('Previous event'); await sleep(200);
+  out.prev = p.seq;
+  click('Next operation'); await sleep(200);
+  out.nextOp = p.t;
+  out.firstBoundary = p.boundaries().find((b) => b > 0);
+  click('Next operation'); await sleep(100);
+  out.nextOp2 = p.t;
+  click('Previous operation'); await sleep(100);
+  out.prevOp = p.t;
+  click('Jump to the end'); await sleep(300);
+  out.end = [p.t, p.end, p.seq, p.lastSeq];
+  click('Jump to the start'); await sleep(300);
+  out.start = p.t;
+  const seek = document.querySelector('#simulation .pb-seek');
+  seek.value = '0:10:15';
+  seek.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await sleep(300);
+  out.seek = p.t;
+  const speed = document.querySelector('#simulation .pb-transport select');
+  speed.value = '100'; speed.dispatchEvent(new Event('change'));
+  click('Play'); await sleep(1200);
+  out.playing = p.playing;
+  click('Pause'); const pausedAt = p.t; await sleep(400);
+  out.played = [pausedAt, p.t, p.playSpeed];
+  click('Restart'); await sleep(300);
+  out.restart = [p.playing, p.t < 100];
+  click('Pause');
+  return out;
+});
+check('stop returns to before the first event', tr.stop[0] === 0 && tr.stop[1] === 0, JSON.stringify(tr.stop));
+check('step forward and back by event', tr.next2 === 2 && tr.prev === 1, JSON.stringify(tr));
+check('step by operation start/end', tr.nextOp === tr.firstBoundary && tr.nextOp2 > tr.nextOp && tr.prevOp === tr.nextOp, JSON.stringify(tr));
+check('jump to end and start', tr.end[0] === tr.end[1] && tr.end[2] === tr.end[3] && tr.start === 0, JSON.stringify(tr.end));
+check('seek to a typed time', tr.seek === 615, String(tr.seek));
+check('play at 100x advances, pause holds, restart plays from the start', tr.playing && tr.played[0] > 615 + 50 && tr.played[0] === tr.played[1] && tr.played[2] === 100 && tr.restart[0] && tr.restart[1], JSON.stringify(tr));
+
+// Timeline interaction: an operation bar, an event marker, and the background.
+const tlClick = await P(async () => {
+  const p = window.labsim.player;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const bar = document.querySelector('#simulation .pb-bar[data-op="p1_read"]');
+  bar.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await sleep(300);
+  const op = p.source.timeline.operations.find((o) => o.id === 'p1_read');
+  const out = { opT: p.t, opStart: op.start_s, highlighted: [...window.labsim.viewport.highlighted], details: document.querySelector('#simulation .pb-details')?.textContent || '',
+    selectedBar: !!document.querySelector('#simulation .pb-bar.selected[data-op="p1_read"]') };
+  const m = p.source.timeline.markers.find((x) => x.type === 'measurement');
+  document.querySelector(`#simulation .pb-marker[data-seq="${m.seq}"]`).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await sleep(300);
+  out.marker = [p.t, m.t, p.seq, m.seq];
+  out.markerDetails = document.querySelector('#simulation .pb-details')?.textContent || '';
+  const svg = document.querySelector('#simulation .pb-svg');
+  const r = svg.getBoundingClientRect();
+  const x = r.left + window.labsim.simulation.timeline.pps * 300;
+  svg.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x, clientY: r.top + 10 }));
+  await sleep(200);
+  out.bg = p.t;
+  return out;
+});
+check('selecting an operation seeks to it, highlights its instrument in 3D and shows details',
+  tlClick.opT === tlClick.opStart && tlClick.highlighted.includes('plate_reader') && tlClick.details.includes('p1_read') && tlClick.details.includes('Ran') && tlClick.selectedBar,
+  JSON.stringify(tlClick).slice(0, 300));
+check('selecting an event marker seeks to that event and shows it', tlClick.marker[0] === tlClick.marker[1] && tlClick.marker[2] === tlClick.marker[3] && tlClick.markerDetails.includes('measurement'), JSON.stringify(tlClick.marker));
+check('clicking the timeline seeks there', Math.abs(tlClick.bg - 300) < 2, String(tlClick.bg));
+await page.screenshot({ path: `${OUT}/20-playback-selection.png` });
+
+// Keyboard: arrows step by event.
+await page.evaluate(() => document.activeElement?.blur());
+const seqBefore = await P(() => window.labsim.player.seq);
+await page.keyboard.press('ArrowRight');
+await settle(300);
+check('arrow keys step by event', (await P(() => window.labsim.player.seq)) === seqBefore + 1);
+
+// The recorded lab stays in 3D even when the editor opens another lab; exiting restores the editor's.
+await page.evaluate(() => {
+  const sel = document.querySelector('#lab-select');
+  const opt = [...sel.options].find((o) => !o.textContent.startsWith('Absorbance'));
+  sel.value = opt.value; sel.dispatchEvent(new Event('change'));
+});
+await settle(1000);
+const pbOther = await P(async () => ({
+  shown: [...window.labsim.viewport.objects.keys()].sort().join(),
+  recorded: window.labsim.player.source.context.layout.instruments.map((i) => i.id).sort().join(),
+  editorLab: window.labsim.editor.lab.instruments.map((i) => i.id).sort().join(),
+  runs: (await (await fetch('/api/runs')).json()).length,
+  versions: (await (await fetch(`/api/experiments/${window.labsim.player.source.context.metadata.experiment_id}/history`)).json()).length,
+}));
+check('the recorded lab stays shown when the editor switches labs', pbOther.shown === pbOther.recorded && pbOther.editorLab !== pbOther.recorded, JSON.stringify(pbOther));
+check('playback never started a run or changed the experiment', pbOther.runs === pbStart.runs && pbOther.versions === pbStart.versions, JSON.stringify([pbStart.runs, pbOther.runs, pbStart.versions, pbOther.versions]));
+await page.evaluate(() => [...document.querySelectorAll('.pb-banner button')].find((b) => b.textContent === 'Exit playback').click());
+await settle(600);
+const pbExit = await P(() => ({ banner: document.querySelector('.pb-banner').hidden, readOnly: !!window.labsim.viewport.readOnly, source: !!window.labsim.player.source,
+  shown: [...window.labsim.viewport.objects.keys()].sort().join(), editorLab: window.labsim.editor.lab.instruments.map((i) => i.id).sort().join() }));
+check('exiting playback restores the editor lab', pbExit.banner && !pbExit.readOnly && !pbExit.source && pbExit.shown === pbExit.editorLab, JSON.stringify(pbExit));
 
 // Export, delete, import: the recording comes back, with its name.
 const stoppedRec = recs.find((r) => r.status === 'stopped');
@@ -690,6 +857,137 @@ const roundTrip = await P(async (id) => {
   return { size: bytes.byteLength, afterDelete, afterImport, id: imported.recording_id };
 }, stoppedRec.id);
 check("export, delete and import round-trip", roundTrip.id === stoppedRec.id && roundTrip.afterImport === roundTrip.afterDelete + 1 && roundTrip.size > 1000, JSON.stringify(roundTrip));
+
+// What-if analysis (M10): scenarios planned on copies, suggestions from the bottleneck, scenario
+// simulations (recorded), and recording comparison. Nothing changes the experiment or the lab.
+const waitFor = async (f, ms = 20000, ...args) => {
+  const until = Date.now() + ms;
+  for (;;) {
+    const v = await page.evaluate(f, ...args);
+    if (v) return v;
+    if (Date.now() > until) return v;
+    await settle(150);
+  }
+};
+const absX = await P(async () => {
+  const list = await (await fetch('/api/experiments')).json();
+  const x = list.find((e) => e.template?.startsWith('absorbance'));
+  await window.labsim.experiments.load(x.id);
+  return x.id;
+});
+const wiBefore = await P(async (id) => ({
+  versions: (await (await fetch(`/api/experiments/${id}/history`)).json()).length,
+  lab: await (await fetch(`/api/labs/${window.labsim.experiments.experiment.lab_id}`)).json(),
+}), absX);
+await page.click('.tabs[data-group="bottom"] .tab[data-tab="whatif"]');
+await waitFor(() => window.labsim.whatIf.comparison && document.querySelector('#whatif table.wi'));
+const wi1 = await P(() => ({
+  rows: document.querySelectorAll('#whatif table.wi tbody tr').length,
+  bottleneck: window.labsim.whatIf.comparison.baseline.bottleneck.instance,
+  text: document.querySelector('#whatif').textContent,
+}));
+check('what-if tab shows the baseline and its bottleneck', wi1.rows >= 1 && wi1.bottleneck === 'heater_shaker' && wi1.text.includes('Bottleneck: Heater-shaker'), JSON.stringify(wi1).slice(0, 200));
+
+await P(() => [...document.querySelectorAll('#whatif .wi-head button')].find((b) => b.textContent === 'Suggest improvements').click());
+await waitFor(() => document.querySelector('#whatif .wi-suggest'));
+const sg = await P(() => [...document.querySelectorAll('#whatif .wi-sg')].map((e) => ({ name: e.querySelector('.wi-sg-name').textContent, helps: e.classList.contains('helps'), text: e.textContent })));
+check('suggestions target the bottleneck and show their gain', sg[0]?.name === 'Another Heater-shaker' && sg[0].helps && sg[0].text.includes('−') && sg[0].text.includes('preheat'), JSON.stringify(sg).slice(0, 300));
+await P(() => document.querySelector('#whatif .wi-sg button').click());
+await waitFor(() => window.labsim.whatIf.comparison.scenarios.length === 1);
+const kept = await P(() => {
+  const w = window.labsim.whatIf;
+  const r = w.comparison.scenarios[0];
+  const row = document.querySelector(`#whatif tr[data-scenario="${r.scenario_id}"]`);
+  return { id: r.scenario_id, delta: r.delta_s, best: w.comparison.recommended === r.scenario_id, row: row?.textContent || '', selected: row?.classList.contains('selected'),
+    gantts: [...document.querySelectorAll('#whatif .wi-gantts svg.gantt')].map((s) => s.getAttribute('width')),
+    util: document.querySelector('#whatif .wi-util')?.textContent || '' };
+});
+check('a kept suggestion becomes a scenario, shorter than the baseline, marked best', kept.delta < 0 && kept.best && kept.selected && kept.row.includes('best'), JSON.stringify(kept).slice(0, 300));
+check('baseline and scenario Gantts share one time scale, utilization compared per instrument',
+  kept.gantts.length === 2 && kept.gantts[0] === kept.gantts[1] && kept.util.includes('added') && kept.util.includes('Heater-shaker (2)'), JSON.stringify(kept.gantts) + kept.util.slice(0, 120));
+
+// A scenario from the editor.
+await P(() => [...document.querySelectorAll('#whatif .wi-head button')].find((b) => b.textContent === 'New scenario').click());
+await waitFor(() => document.querySelector('#whatif .wi-editor'));
+await P(() => {
+  const f = document.querySelector('#whatif .wi-editor');
+  f.elements.namedItem('name').value = 'FIFO, faster reader';
+  f.elements.namedItem('objective').value = 'fifo';
+  f.elements.namedItem('factor:reader').value = '50';
+  f.elements.namedItem('param:plates').value = '3';
+  f.requestSubmit();
+});
+await waitFor(() => window.labsim.whatIf.comparison.scenarios.length === 2 && !document.querySelector('#whatif .wi-editor'));
+const made = await P(async (id) => {
+  const s = (await (await fetch(`/api/experiments/${id}/scenarios`)).json()).find((x) => x.name === 'FIFO, faster reader');
+  const r = window.labsim.whatIf.comparison.scenarios.find((x) => x.scenario_id === s?.id);
+  return { v: s?.variation, changes: r?.changes, feasible: r?.feasible };
+}, absX);
+check('the scenario editor stores a validated variation', made.v?.objective === 'fifo' && made.v.duration_factors.reader === 0.5 && made.v.parameters.plates === 3
+  && made.feasible && made.changes.includes('plates = 3'), JSON.stringify(made));
+const refused = await P(async (id) => (await fetch(`/api/experiments/${id}/scenarios`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ name: 'bad', variation: { remove_instruments: ['nope'] } }) })).status, absX);
+check('a scenario that does not apply is refused', refused === 422, String(refused));
+await page.screenshot({ path: `${OUT}/21-whatif.png` });
+
+// Simulate the baseline and the kept scenario (recorded runs).
+for (const key of ['baseline', kept.id]) {
+  await P((k) => document.querySelector(`#whatif tr[data-scenario="${k}"] .wi-actions button`).click(), key);
+  await waitFor((k) => !window.labsim.whatIf.pending.size && window.labsim.whatIf.results().find((r) => (r.scenario_id ?? 'baseline') === k)?.simulated, 90000, key);
+}
+const simmed = await P((id) => {
+  const w = window.labsim.whatIf;
+  const s = w.comparison.scenarios.find((r) => r.scenario_id === id);
+  w.selected = id; w.render();
+  return { base: w.comparison.baseline.simulated, s: s.simulated, text: document.querySelector('#whatif .wi-sim')?.textContent || '' };
+}, kept.id);
+check('simulating a scenario records it and compares it with its plan', simmed.s?.recording_id && simmed.base?.recording_id && simmed.s.overruns[0]?.operation_id === 'p1_incubate'
+  && simmed.text.includes('Took longer than planned'), JSON.stringify(simmed).slice(0, 300));
+const scnRun = await P(async () => (await (await fetch('/api/runs')).json()).find((r) => r.scenario_id));
+check('a scenario run cannot be saved into the experiment', (await P(async (id) => (await fetch(`/api/runs/${id}/save`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, scnRun.id)) === 409);
+
+await P(() => [...document.querySelectorAll('#whatif .wi-sim button')].find((b) => b.textContent === 'Compare with the baseline run').click());
+await waitFor(() => window.labsim.whatIf.recordings && document.querySelector('#whatif table.wi-rec'));
+const rc = await P(() => ({ text: document.querySelector('#whatif').textContent, gantts: [...document.querySelectorAll('#whatif .wi-gantts svg.gantt')].map((s) => s.getAttribute('width')),
+  first: window.labsim.whatIf.recordings.first_divergence, b: window.labsim.whatIf.recordings.b.scenario }));
+check('two runs compared on aligned timelines', rc.gantts.length === 2 && rc.gantts[0] === rc.gantts[1] && rc.first && rc.b === 'Another Heater-shaker'
+  && rc.text.includes('Operations that differ'), JSON.stringify({ ...rc, text: rc.text.slice(0, 120) }));
+await page.screenshot({ path: `${OUT}/22-whatif-recordings.png` });
+await P(() => [...document.querySelectorAll('#whatif button')].find((b) => b.textContent === 'Close comparison').click());
+
+// The library compares any two recordings.
+await page.click('#open-recordings');
+await waitFor(() => document.querySelector('#recordings-dialog').open && window.labsim.library.items.some((r) => r.scenario_name));
+const libScenario = await P(() => window.labsim.library.items.find((r) => r.scenario_name)?.scenario_name);
+await P(() => { const boxes = document.querySelectorAll('#recordings-dialog .rec-pick input'); boxes[0].click(); });
+await settle(100);
+await P(() => { const boxes = document.querySelectorAll('#recordings-dialog .rec-pick input'); boxes[1].click(); });
+await settle(100);
+await P(() => [...document.querySelectorAll('#recordings-dialog button')].find((b) => b.textContent.startsWith('Compare (2/2)')).click());
+await waitFor(() => window.labsim.whatIf.recordings && !document.querySelector('#recordings-dialog').open);
+check('the library lists scenario recordings and compares two picked ones', libScenario === 'Another Heater-shaker'
+  && (await P(() => !document.querySelector('#whatif').hidden && !!document.querySelector('#whatif table.wi-rec'))), String(libScenario));
+await P(() => [...document.querySelectorAll('#whatif button')].find((b) => b.textContent === 'Close comparison').click());
+
+// Playing back a scenario run shows the scenario's lab (with the added heater-shaker).
+await P((id) => { const w = window.labsim.whatIf; w.selected = id; w.render(); [...document.querySelectorAll('#whatif .wi-sim button')].find((b) => b.textContent === 'Play back').click(); }, kept.id);
+await waitFor(() => window.labsim.viewport.readOnly && window.labsim.simulation.playback);
+const pbScn = await P(() => [...window.labsim.viewport.objects.keys()]);
+check('a scenario run plays back in its own lab', pbScn.includes('heater_shaker_1'), pbScn.join());
+await P(() => [...document.querySelectorAll('.pb-banner button')].find((b) => b.textContent === 'Exit playback').click());
+await settle(300);
+
+const wiAfter = await P(async (id) => ({
+  versions: (await (await fetch(`/api/experiments/${id}/history`)).json()).length,
+  lab: await (await fetch(`/api/labs/${window.labsim.experiments.experiment.lab_id}`)).json(),
+}), absX);
+check('what-if analysis never changed the experiment or the lab', wiAfter.versions === wiBefore.versions && JSON.stringify(wiAfter.lab) === JSON.stringify(wiBefore.lab),
+  JSON.stringify([wiBefore.versions, wiAfter.versions, wiBefore.lab.revision, wiAfter.lab.revision]));
+await page.click('.tabs[data-group="bottom"] .tab[data-tab="whatif"]');
+await waitFor((id) => document.querySelector(`#whatif tr[data-scenario="${id}"]`), 5000, kept.id);
+await P((id) => [...document.querySelectorAll(`#whatif tr[data-scenario="${id}"] button`)].find((b) => b.textContent === 'Delete').click(), kept.id);
+await waitFor(() => window.labsim.whatIf.comparison.scenarios.length === 1);
+check('deleting a scenario keeps its recordings', (await P(async () => (await (await fetch('/api/recordings')).json()).some((r) => r.scenario_name === 'Another Heater-shaker'))));
 
 check('no browser errors', errors.length === 0, errors.join(' | '));
 await browser.close();

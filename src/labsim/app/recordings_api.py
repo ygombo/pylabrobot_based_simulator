@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-import json
 import re
+import threading
+from collections import OrderedDict
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from labsim.playback import PlaybackSession, Timeline
 from labsim.recording import (
   Annotations,
   IntegrityReport,
@@ -21,6 +23,7 @@ from labsim.twin import InstrumentDefinition, LabLayout, TwinStore
 from labsim.twin.store import new_lab_id
 
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+SESSION_CACHE = 4  # playback sessions of sealed recordings kept in memory
 
 
 class AnnotationsPatch(BaseModel):
@@ -39,6 +42,31 @@ def build_router(store: RecordingStore, twin: TwinStore) -> APIRouter:
     except RecordingError as e:
       raise HTTPException(422, str(e)) from None
 
+  # Playback sessions. A sealed recording never changes, so its session is cached; a recording
+  # still being written (or interrupted before sealing) is read afresh every time.
+  sessions: "OrderedDict[str, PlaybackSession]" = OrderedDict()
+  lock = threading.Lock()
+
+  def session(recording_id: str) -> PlaybackSession:
+    with lock:
+      cached = sessions.get(recording_id)
+      if cached is not None and store.archive_path(recording_id).exists():
+        sessions.move_to_end(recording_id)
+        return cached
+    with opened(recording_id) as reader:
+      built = PlaybackSession(reader)
+      sealed = reader.sealed
+    if sealed:
+      with lock:
+        sessions[recording_id] = built
+        while len(sessions) > SESSION_CACHE:
+          sessions.popitem(last=False)
+    return built
+
+  def forget(recording_id: str) -> None:
+    with lock:
+      sessions.pop(recording_id, None)
+
   @router.get("", response_model=List[RecordingSummary])
   def list_recordings(q: str = "", experiment_id: Optional[str] = None) -> List[RecordingSummary]:
     return store.list(q, experiment_id)
@@ -55,6 +83,15 @@ def build_router(store: RecordingStore, twin: TwinStore) -> APIRouter:
     except RecordingError as e:
       raise HTTPException(422, str(e)) from None
     return store.summary(recording_id)
+
+  @router.get("/compare")
+  def compare(a: str, b: str) -> Dict[str, Any]:
+    """Two recordings side by side (labsim.whatif): durations, waits, every operation's start
+    and duration, instrument utilization, the first difference, and both timelines."""
+    from labsim.whatif import compare_recordings  # what-if analysis builds on playback
+    result = compare_recordings(session(a), session(b))
+    result.a.name, result.b.name = store.summary(a).name, store.summary(b).name
+    return result.model_dump(mode="json")
 
   @router.get("/{recording_id}")
   def get(recording_id: str) -> Dict[str, Any]:
@@ -79,6 +116,7 @@ def build_router(store: RecordingStore, twin: TwinStore) -> APIRouter:
 
   @router.delete("/{recording_id}", status_code=204)
   def delete(recording_id: str) -> Response:
+    forget(recording_id)
     try:
       store.delete(recording_id)
     except KeyError:
@@ -131,6 +169,51 @@ def build_router(store: RecordingStore, twin: TwinStore) -> APIRouter:
     with opened(recording_id) as reader:
       return {name: reader.json(f"{name}.json") for name in
               ("metadata", "config", "experiment", "layout", "definitions", "workflow", "plan", "result")}
+
+  # Playback (labsim.playback): everything is reconstructed from the recording alone.
+
+  @router.get("/{recording_id}/playback")
+  def playback_open(recording_id: str) -> Dict[str, Any]:
+    """Open a recording for playback: what it ran on, its timeline, and its final state."""
+    with opened(recording_id) as reader:
+      context = {name: reader.json(f"{name}.json") for name in
+                 ("metadata", "config", "experiment", "layout", "definitions", "workflow", "plan", "result")}
+      annotations = store.annotations(recording_id).model_dump(mode="json")
+    s = session(recording_id)
+    timeline = s.timeline()
+    return {
+      "context": context, "annotations": annotations, "timeline": timeline.model_dump(mode="json"),
+      "final_state": s.state_at_seq(timeline.last_seq).model_dump(mode="json"),
+    }
+
+  @router.get("/{recording_id}/playback/timeline", response_model=Timeline)
+  def playback_timeline(recording_id: str) -> Timeline:
+    return session(recording_id).timeline()
+
+  @router.get("/{recording_id}/playback/window")
+  def playback_window(recording_id: str, t0: float, t1: float, max_events: int = 5000) -> Dict[str, Any]:
+    """The state at t0 and the events in (t0, t1]: what a player needs around its playhead."""
+    if t1 < t0:
+      raise HTTPException(422, "t1 must not be before t0")
+    return session(recording_id).window(t0, t1, max(1, min(max_events, 20000)))
+
+  @router.get("/{recording_id}/playback/state")
+  def playback_state(recording_id: str, t: Optional[float] = None, seq: Optional[int] = None) -> Dict[str, Any]:
+    """The state after every event up to time t, or up to event seq."""
+    s = session(recording_id)
+    if seq is None and t is None:
+      raise HTTPException(422, "give t or seq")
+    position = seq if seq is not None else s.last_seq_at(t)
+    return {"seq": position, "t": t if seq is None else s.time_of(position),
+            "state": s.state_at_seq(position).model_dump(mode="json")}
+
+  @router.get("/{recording_id}/playback/step")
+  def playback_step(recording_id: str, seq: int, t: float, direction: int = 1, unit: str = "event") -> Dict[str, Any]:
+    """Where a step lands: the next or previous event, or operation start or end."""
+    try:
+      return session(recording_id).step(seq, t, direction, unit)
+    except ValueError as e:
+      raise HTTPException(422, str(e)) from None
 
   @router.post("/{recording_id}/import-lab", response_model=LabLayout, status_code=201)
   def import_lab(recording_id: str) -> LabLayout:

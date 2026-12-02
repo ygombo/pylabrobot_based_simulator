@@ -51,6 +51,13 @@ export function applyEvent(s, e) {
 
 const clone = (s) => JSON.parse(JSON.stringify(s));
 
+// Playback speeds (simulated seconds per wall second).
+export const PLAYBACK_SPEEDS = [0.25, 0.5, 1, 2, 5, 10, 100, 1000, 3600];
+
+// The player's position is a time t and, when stepping event by event, the last event applied
+// (cap): several events can share one moment. Recordings are played from a source that hands out
+// windows (the state at t0 plus the events after it), so a long recording is never loaded whole;
+// live and finished runs keep all their events (base = the empty state).
 export class SimPlayer extends EventTarget {
   constructor() {
     super();
@@ -60,17 +67,23 @@ export class SimPlayer extends EventTarget {
   reset(run) {
     this.run = run; // RunInfo
     this.context = null; // a recording's context (experiment, layout, ...) when one is open
-    this.events = [];
+    this.source = null; // RecordingSource while a recording is played back
+    this.events = []; // all events (runs), or the current window's (recordings)
+    this.base = { state: emptyState(), seq: 0, t0: -Infinity }; // state the events start from
+    this.validTo = Infinity; // the window reconstructs every t < validTo
+    this.pending = null; // window request in flight
     this.latest = emptyState(); // state after every event received
-    this.cache = { index: 0, state: emptyState() }; // state at this.t
+    this.cache = { index: 0, state: emptyState(), base: this.base }; // state at this.t
     this.t = 0;
+    this.cap = Infinity;
     this.live = false;
     this.follow = true; // live: the view follows the live clock
     this.playing = false;
-    this.playSpeed = 60;
+    this.playSpeed = 10;
     this.lastEvent = { t: 0, wall: performance.now() };
     this.liveT = 0;
     this.statusKey = '';
+    this._bounds = null;
     this.estimate = () => 20; // seconds a move is expected to take, until its end event arrives
     cancelAnimationFrame(this.raf);
     this.raf = null;
@@ -80,9 +93,10 @@ export class SimPlayer extends EventTarget {
   push(e) {
     this.events.push(e);
     applyEvent(this.latest, e);
+    this._bounds = null;
     this.lastEvent = { t: e.t, wall: performance.now() };
     if (this.live && this.follow) this.setTime(Math.max(this.t, e.t), false);
-    else if (!this.live) this.setTime(this.t, false);
+    else if (!this.live) this.setTime(this.t, false, this.cap);
     this.loop();
   }
 
@@ -93,6 +107,19 @@ export class SimPlayer extends EventTarget {
       applyEvent(this.latest, e);
     }
     this.setTime(this.end, true);
+  }
+
+  // Play back a recording through its source (see playback.js): windows of events are fetched
+  // around the playhead as it moves.
+  async openSource(run, source) {
+    this.reset(run);
+    this.source = source;
+    this.context = source.context;
+    this.latest = source.latest;
+    this.base = { state: emptyState(), seq: 0, t0: Infinity }; // nothing loaded yet
+    this.validTo = -Infinity;
+    await this.ensure(0, 0);
+    this.setTime(0, true, Infinity);
   }
 
   startLive(run) {
@@ -109,7 +136,17 @@ export class SimPlayer extends EventTarget {
   }
 
   get end() {
+    if (this.source) return this.source.timeline.duration_s;
     return this.latest.makespan ?? (this.events.length ? this.events[this.events.length - 1].t : 0);
+  }
+
+  get lastSeq() {
+    return this.source ? this.source.timeline.last_seq : this.latest.events;
+  }
+
+  // The last event applied at the position (0: none).
+  get seq() {
+    return this.state().events;
   }
 
   // Simulated time now, for a live run: last event time plus wall time elapsed at the run's speed.
@@ -122,10 +159,12 @@ export class SimPlayer extends EventTarget {
     return this.liveT;
   }
 
-  setTime(t, user = true) {
+  // Move the view to time t (cap: stop after this event, for event-by-event stepping).
+  setTime(t, user = true, cap = Infinity) {
     if (!Number.isFinite(t)) return;
     if (user && this.live) this.follow = t >= this.liveClock() - 1e-6;
-    this.t = Math.max(0, t);
+    this.t = Math.max(0, this.source ? Math.min(t, this.end) : t);
+    this.cap = cap;
     this.dispatchEvent(new Event('frame'));
     const s = this.state();
     const key = JSON.stringify([s.status, Object.values(s.operations).map((o) => o.status), Object.values(s.instruments).map((i) => i.state)]);
@@ -135,16 +174,61 @@ export class SimPlayer extends EventTarget {
     }
   }
 
-  // State at the view time (incremental forward; rebuilt from the start when going back).
+  // Windows (recordings).
+
+  covers(t, cap = Infinity) {
+    if (!this.source) return true;
+    return t >= this.base.t0 && cap >= this.base.seq && t < this.validTo;
+  }
+
+  // Seconds of recording per window: about two minutes of playback at the current speed.
+  windowSpan() {
+    return Math.max(600, this.playSpeed * 120);
+  }
+
+  // Load the window around time t (unless one is already on its way). Resolves when it is in.
+  ensure(t, cap = Infinity) {
+    if (!this.source) return Promise.resolve();
+    if (this.pending) return this.pending;
+    const span = this.windowSpan();
+    const lead = this.playing ? Math.min(span * 0.05, 30) : span / 2;
+    const t0 = t - Math.max(lead, 0.001); // strictly before t: every event at t is in the window
+    const source = this.source;
+    const request = source.window(t0, t0 + span).then((w) => {
+      if (this.pending !== request || this.source !== source) return;
+      this.pending = null;
+      this.base = { state: w.base, seq: w.baseSeq, t0 };
+      this.events = w.events;
+      this.validTo = w.validTo ?? Infinity;
+      this.cache = { index: 0, state: emptyState(), base: null };
+      this.setTime(this.t, false, this.cap);
+      if (!this.covers(this.t, this.cap)) return this.ensure(this.t, this.cap); // the playhead moved on
+      return undefined;
+    }, (err) => {
+      if (this.pending === request) this.pending = null;
+      this.dispatchEvent(new CustomEvent('error', { detail: err }));
+    });
+    this.pending = request;
+    return request;
+  }
+
+  // State at the view time (incremental forward; rebuilt from the base when going back).
   state() {
-    if (this.cache.time !== undefined && !(this.t >= this.cache.time)) this.cache = { index: 0, state: emptyState() };
+    if (!this.covers(this.t, this.cap)) {
+      this.ensure(this.t, this.cap);
+      return this.cache.state; // the last state shown, until the window arrives
+    }
+    const c = this.cache;
+    if (c.base !== this.base || c.time === undefined || !(this.t >= c.time) || this.cap < c.cap) {
+      this.cache = { index: 0, state: clone(this.base.state), base: this.base };
+    }
     const { events } = this;
     let { index, state } = this.cache;
-    while (index < events.length && events[index].t <= this.t + 1e-9) {
+    while (index < events.length && events[index].t <= this.t + 1e-9 && events[index].seq <= this.cap) {
       applyEvent(state, events[index]);
       index += 1;
     }
-    this.cache = { index, state, time: this.t };
+    this.cache = { index, state, time: this.t, cap: this.cap, base: this.base };
     return state;
   }
 
@@ -157,23 +241,90 @@ export class SimPlayer extends EventTarget {
     const s = this.state();
     return Object.entries(s.moving).map(([labware, m]) => {
       const done = this.events.find((e) => e.type === 'labware.moved' && e.data.op === m.op && e.data.labware === labware);
-      const duration = done ? Math.max(done.t - m.start, 1e-6) : this.estimate(m.op);
-      const progress = Math.min(done ? 1 : 0.95, Math.max(0, (this.t - m.start) / duration));
+      const endT = done ? done.t : this.source?.transferEnd(labware, m.start);
+      const duration = endT != null ? Math.max(endT - m.start, 1e-6) : this.estimate(m.op);
+      const progress = Math.min(endT != null ? 1 : 0.95, Math.max(0, (this.t - m.start) / duration));
       return { labware, from: m.from, to: m.to, op: m.op, progress };
     });
   }
+
+  // Transport.
 
   play(speed) {
     if (speed) this.playSpeed = speed;
     if (this.live) return;
     if (this.t >= this.end - 1e-6) this.setTime(0);
+    this.cap = Infinity;
     this.playing = true;
     this.lastTick = performance.now();
     this.loop();
+    this.dispatchEvent(new Event('transport'));
   }
 
   pause() {
+    if (!this.playing) return;
     this.playing = false;
+    this.dispatchEvent(new Event('transport'));
+  }
+
+  stop() {
+    this.pause();
+    this.setTime(0, true, 0);
+  }
+
+  restart() {
+    this.setTime(0, true, Infinity);
+    this.play();
+  }
+
+  setSpeed(speed) {
+    this.playSpeed = speed;
+    this.dispatchEvent(new Event('transport'));
+  }
+
+  // Times where an operation starts or ends.
+  boundaries() {
+    if (this.source) return this.source.timeline.boundaries;
+    if (!this._bounds) {
+      const set = new Set(this.events.filter((e) => /^operation\.(started|completed|failed)$/.test(e.type)).map((e) => e.t));
+      this._bounds = [...set].sort((a, b) => a - b);
+    }
+    return this._bounds;
+  }
+
+  // Step to the next (dir 1) or previous (-1) event; returns the event (null at the start).
+  async stepEvent(dir) {
+    this.pause();
+    if (this.source && !this.covers(this.t, this.cap)) await this.ensure(this.t, this.cap);
+    const target = this.seq + (dir > 0 ? 1 : -1);
+    if (target <= 0) {
+      this.setTime(0, true, 0);
+      return null;
+    }
+    if (target > this.lastSeq) return null;
+    let e = this.events.find((x) => x.seq === target);
+    if (!e && this.source) e = (await this.source.step(target - 1, this.t, 1, 'event')).event;
+    if (!e) return null;
+    this.setTime(e.t, true, e.seq);
+    if (this.source && !this.covers(e.t, e.seq)) await this.ensure(e.t, e.seq);
+    return e;
+  }
+
+  // Step to the next or previous moment an operation starts or ends.
+  stepOperation(dir) {
+    this.pause();
+    const bounds = this.boundaries();
+    const t = dir > 0
+      ? (bounds.find((b) => b > this.t + 1e-6) ?? this.end)
+      : ([...bounds].reverse().find((b) => b < this.t - 1e-6) ?? 0);
+    this.setTime(t, true);
+    return t;
+  }
+
+  // The event at the position (the last one applied), when it is loaded.
+  currentEvent() {
+    const seq = this.seq;
+    return seq ? this.events.find((e) => e.seq === seq) || null : null;
   }
 
   loop() {
@@ -185,9 +336,18 @@ export class SimPlayer extends EventTarget {
         const t = Math.min(this.liveClock(), Math.max(this.lastEvent.t, this.t) + 3600);
         if (t !== this.t) this.setTime(t, false);
       } else if (this.playing) {
-        const t = Math.min(this.end, this.t + ((now - this.lastTick) / 1000) * this.playSpeed);
+        let t = Math.min(this.end, this.t + ((now - this.lastTick) / 1000) * this.playSpeed);
+        if (this.source) {
+          // Fetch the next window before this one runs out; wait at its edge if it is late.
+          const left = this.validTo - t;
+          if (!this.pending && left < (this.validTo - this.base.t0) * 0.35) this.ensure(Math.min(t, this.validTo - 1e-3));
+          if (t >= this.validTo) t = this.pending ? Math.max(this.t, this.validTo - 1e-3) : t;
+        }
         this.setTime(t, false);
-        if (t >= this.end) this.playing = false;
+        if (t >= this.end) {
+          this.playing = false;
+          this.dispatchEvent(new Event('transport'));
+        }
       }
       this.lastTick = now;
       if ((this.live && this.latest.status === 'running') || this.playing) this.raf = requestAnimationFrame(tick);

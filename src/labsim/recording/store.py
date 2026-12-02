@@ -185,6 +185,7 @@ class RecordingStore:
       planned_duration_s=(plan or {}).get("metrics", {}).get("makespan_s"),
       operations=len(experiment.get("operations", [])),
       instruments=len((layout or {}).get("instruments", [])),
+      scenario_name=(config.scenario or {}).get("name"),
     )
     for name, data in (
       ("config.json", json.loads(config.model_dump_json())), ("experiment.json", experiment),
@@ -287,7 +288,7 @@ class RecordingStore:
       experiment_version=meta.experiment_version, lab_name=meta.lab_name, objective=meta.objective,
       started_at=meta.started_at, duration_s=meta.duration_s, operations=meta.operations,
       instruments=meta.instruments, events=live_events, snapshots=live_snaps, format_version=version,
-      size_bytes=path.stat().st_size if path.exists() else 0, sealed=sealed,
+      size_bytes=path.stat().st_size if path.exists() else 0, sealed=sealed, scenario_name=meta.scenario_name,
     )
 
   def ids(self) -> List[str]:
@@ -305,7 +306,7 @@ class RecordingStore:
         continue
       if experiment_id and s.experiment_id != experiment_id:
         continue
-      if q and q not in " ".join([s.recording_id, s.name, s.description, s.experiment_name, s.lab_name or "", s.objective, s.status]).lower():
+      if q and q not in " ".join([s.recording_id, s.name, s.description, s.experiment_name, s.lab_name or "", s.objective, s.status, s.scenario_name or ""]).lower():
         continue
       out.append(s)
     return sorted(out, key=lambda s: s.started_at, reverse=True)

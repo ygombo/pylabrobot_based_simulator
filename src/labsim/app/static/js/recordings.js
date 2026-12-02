@@ -41,9 +41,10 @@ export const recordingsApi = {
 };
 
 export class RecordingLibrary {
-  constructor(dialog, { toast, guarded, onOpen }) {
+  constructor(dialog, { toast, guarded, onOpen, onCompare }) {
     this.dialog = dialog;
-    this.handlers = { toast, guarded, onOpen };
+    this.handlers = { toast, guarded, onOpen, onCompare };
+    this.chosen = []; // up to two recordings to compare, in the order picked
     this.items = [];
     this.query = '';
     this.verified = {};
@@ -70,10 +71,15 @@ export class RecordingLibrary {
     const file = h('input', { type: 'file', accept: '.labrec', hidden: true, onchange: (e) => this.importFile(e.target.files[0]) });
     const rows = this.items.map((r) => {
       const verified = this.verified[r.recording_id];
+      const pick = this.chosen.indexOf(r.recording_id);
       return [h('tr', { class: `rec-row ${this.expanded === r.recording_id ? 'expanded' : ''}`, dataset: { recording: r.recording_id } },
+        h('td', { class: 'rec-pick' }, h('label', { title: 'Choose two recordings to compare' },
+          h('input', { type: 'checkbox', checked: pick >= 0, onchange: (e) => this.choose(r.recording_id, e.target.checked) }),
+          pick >= 0 ? ` ${'AB'[pick]}` : '')),
         h('td', {}, h('input', { class: 'rec-name', type: 'text', value: r.name, title: 'Rename (does not change the recording)',
           onchange: (e) => this.annotate(r.recording_id, { name: e.target.value }) }),
-          h('small', {}, `${r.experiment_name} v${r.experiment_version}${r.lab_name ? ` · ${r.lab_name}` : ''}`)),
+          h('small', {}, `${r.experiment_name} v${r.experiment_version}${r.lab_name ? ` · ${r.lab_name}` : ''}`,
+            r.scenario_name ? h('span', { class: 'badge', title: 'A what-if scenario: the experiment and lab with its changes' }, `scenario ${r.scenario_name}`) : '')),
         h('td', {}, new Date(r.started_at).toLocaleString()),
         h('td', { class: 'num' }, clock(r.duration_s)),
         h('td', { class: 'num' }, `${r.operations} ops · ${r.instruments} inst.`),
@@ -87,7 +93,7 @@ export class RecordingLibrary {
           r.sealed && h('a', { class: 'btn', href: recordingsApi.downloadUrl(r.recording_id), download: '' }, 'Export'),
           h('button', { class: 'btn', onclick: () => this.verify(r.recording_id) }, verified ? (verified.ok ? 'Verified ✓' : 'Problems ✗') : 'Verify'),
           r.sealed && h('button', { class: 'btn subtle', onclick: () => this.remove(r) }, 'Delete'))),
-      this.expanded === r.recording_id && h('tr', { class: 'rec-detail' }, h('td', { colspan: 8 },
+      this.expanded === r.recording_id && h('tr', { class: 'rec-detail' }, h('td', { colspan: 9 },
         h('label', { class: 'field stacked' }, h('span', {}, 'Description'),
           h('textarea', { rows: 2, onchange: (e) => this.annotate(r.recording_id, { description: e.target.value }) }, r.description)),
         h('div', { class: 'hint' }, `${r.recording_id} · objective ${r.objective} · experiment ${r.experiment_id} · `,
@@ -98,12 +104,20 @@ export class RecordingLibrary {
     }).flat().filter(Boolean);
     this.dialog.querySelector('.rec-body').replaceChildren(
       h('div', { class: 'rec-toolbar' }, search,
+        h('button', { class: 'btn', disabled: this.chosen.length !== 2, title: 'Tick two recordings to compare them on aligned timelines',
+          onclick: () => this.handlers.onCompare?.(this.chosen[0], this.chosen[1]) }, `Compare (${this.chosen.length}/2)`),
         h('button', { class: 'btn', onclick: () => file.click() }, 'Import .labrec…'), file),
       this.items.length
         ? h('table', { class: 'recordings' },
-          h('thead', {}, h('tr', {}, ['Recording', 'Recorded', 'Duration', 'Scope', 'Content', 'Status', 'Format · size', ''].map((t) => h('th', {}, t)))),
+          h('thead', {}, h('tr', {}, ['', 'Recording', 'Recorded', 'Duration', 'Scope', 'Content', 'Status', 'Format · size', ''].map((t) => h('th', {}, t)))),
           h('tbody', {}, rows))
         : h('p', { class: 'hint' }, this.query ? 'No recording matches.' : 'No recordings yet. Every simulation run is recorded automatically.'));
+  }
+
+  choose(id, on) {
+    this.chosen = this.chosen.filter((c) => c !== id);
+    if (on) this.chosen = [...this.chosen, id].slice(-2);
+    this.render();
   }
 
   async annotate(id, patch) {
@@ -125,6 +139,7 @@ export class RecordingLibrary {
     if (!confirm(`Delete the recording "${r.name}"? This cannot be undone.`)) return;
     await this.handlers.guarded(async () => {
       await recordingsApi.remove(r.recording_id);
+      this.chosen = this.chosen.filter((c) => c !== r.recording_id);
       await this.refresh();
     });
   }

@@ -130,6 +130,9 @@ def build_router(runs: RunManager, twin: TwinStore, store: ExperimentStore) -> A
     if not run.finished or not run.info.result:
       raise HTTPException(409, "the run has not finished")
     result = run.info.result
+    if run.info.scenario_id:
+      raise HTTPException(409, f"this run simulated the scenario {run.info.scenario_name!r}, not the experiment; "
+                               "its results cannot be saved into the experiment")
     if run.info.status not in ("completed",):
       raise HTTPException(409, f"the run {run.info.status}; only completed runs can be saved")
     outputs = [OperationOutput(operation_id=op, kind="simulated", data=data)

@@ -1,13 +1,20 @@
 // Simulation view (bottom panel) and the 3D heads-up display. Runs of labsim.engine are
 // started and controlled here; what is shown (3D, HUD, the as-run Gantt, operation statuses)
 // is the SimPlayer's state at its current time, built only from the run's events.
+//
+// Recordings open in playback mode (Milestone 9): a read-only view reconstructed from the
+// recording alone (its experiment, its lab layout in 3D, windows of its events), with full
+// transport controls, an interactive timeline and event details. Playback never starts, controls
+// or saves a run.
 
 import { h } from './panels.js';
+import { PLAYBACK_SPEEDS } from './player.js';
+import { PlaybackTimeline, RecordingSource, parseClock, recordedLayout } from './playback.js';
 import { recordingsApi } from './recordings.js';
 import { renderGantt } from './schedule.js';
 
 const SPEEDS = [[1, '1×'], [10, '10×'], [100, '100×'], [1000, '1000×'], [null, 'as fast as possible']];
-const PLAYBACK = [[1, '1×'], [10, '10×'], [60, '60×'], [600, '600×'], [3600, '3600×']];
+const PLAYBACK = PLAYBACK_SPEEDS.map((v) => [v, `${v}×`]);
 const OBJECTIVE_LABELS = { makespan: 'Shortest total time', fifo: 'First come, first served', waiting: 'Least waiting', balance: 'Balanced load' };
 const GROUP_COLORS = ['#3b82f6', '#f97316', '#10b981', '#a78bfa', '#eab308', '#ec4899', '#14b8a6', '#ef4444'];
 const KIND_COLORS = { tip_rack: '#d9dee7', reservoir: '#8b5cf6', plate: '#94a3b8' };
@@ -17,6 +24,13 @@ const clock = (t) => {
   const hh = Math.floor(t / 3600), mm = Math.floor((t % 3600) / 60), ss = t % 60;
   return `${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
 };
+// Playback shows tenths: several things can happen within one second.
+const fine = (t) => {
+  const whole = Math.floor((t || 0) + 1e-9);
+  const tenth = Math.floor(((t || 0) - whole) * 10 + 1e-6);
+  return `${clock(whole)}.${tenth}`;
+};
+const TYPING = ['INPUT', 'TEXTAREA', 'SELECT'];
 
 async function request(method, path, body) {
   const response = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
@@ -57,14 +71,26 @@ export class SimulationView {
     this.source = null;
     this.lastRender = 0;
     this.hud = h('div', { class: 'sim-hud', hidden: true });
-    viewport.container.append(this.hud);
+    this.banner = h('div', { class: 'pb-banner', hidden: true });
+    viewport.container.append(this.hud, this.banner);
+    this.selection = null; // playback: { kind: operation | event | transfer | instrument, ... }
+    this.timeline = new PlaybackTimeline({
+      onSeek: (t) => { this.player.pause(); this.player.setTime(t); },
+      onSelect: (sel) => this.select(sel),
+    });
+    this.timeline.onZoom = () => this.render();
     experiments.addEventListener('experiment', () => this.onExperiment());
     editor.addEventListener('lab', () => this.onFrame(true));
     player.addEventListener('frame', () => this.onFrame());
     player.addEventListener('state', () => this.scheduleRender());
+    player.addEventListener('transport', () => this.updateTransport());
+    player.addEventListener('error', (e) => this.handlers.toast(`Playback: ${e.detail?.message || e.detail}`, 'error'));
     player.addEventListener('reset', () => { this.viewport.clearSim(); this.onFrame(true); });
     player.estimate = (op) => this.operation(op)?.estimated_duration_s || 20;
+    window.addEventListener('keydown', (e) => this.onKey(e));
   }
+
+  get playback() { return !!this.player.source; }
 
   get run() { return this.player.run; }
 
@@ -80,7 +106,8 @@ export class SimulationView {
 
   async onExperiment() {
     const x = this.experiments.experiment;
-    if (this.run && x && this.run.experiment_id !== x.id) this.reset();
+    // A recording plays back on its own: switching the experiment in the editor does not close it.
+    if (this.run && x && this.run.experiment_id !== x.id && !this.playback) this.reset();
     await this.refreshRuns();
     this.render();
   }
@@ -98,11 +125,14 @@ export class SimulationView {
   reset() {
     this.source?.close();
     this.source = null;
+    this.leavePlayback();
     this.player.reset(null);
   }
 
-  // The run's lab is the one open in the workspace (otherwise the 3D view cannot show it).
+  // The run's lab is the one open in the workspace (otherwise the 3D view cannot show it). In
+  // playback the 3D view shows the recorded lab instead.
   labShown() {
+    if (this.playback) return !!this.viewport.readOnly;
     const lab = this.run?.lab_id;
     return !!lab && this.editor.lab?.id === lab;
   }
@@ -142,6 +172,10 @@ export class SimulationView {
       cursor.value = String(p.t);
       this.root.querySelector('#sim-time-label').textContent = clock(p.t);
     }
+    if (this.playback) {
+      this.timeline.setCursor(p.t);
+      this.updateTransport();
+    }
     const now = performance.now();
     if (force || now - this.lastRender > 250) this.render();
   }
@@ -154,7 +188,8 @@ export class SimulationView {
     const planned = state.planned;
     const remaining = planned != null ? Math.max(0, planned - p.t) : null;
     const wall = remaining != null && state.speed && p.live ? remaining / state.speed : null;
-    const mode = p.live ? (p.follow ? 'live' : 'reviewing live run') : p.playing ? 'playback' : 'review';
+    const mode = this.playback ? (p.playing ? `playback ${p.playSpeed}×` : 'playback (paused)')
+      : p.live ? (p.follow ? 'live' : 'reviewing live run') : p.playing ? 'playback' : 'review';
     this.hud.hidden = false;
     this.hud.replaceChildren(...[
       h('div', { class: 'hud-row' },
@@ -166,7 +201,8 @@ export class SimulationView {
         state.status === 'completed' ? ` · finished at ${clock(state.makespan)}` : ''),
       running.length > 0 && h('ul', { class: 'hud-ops' }, running.slice(0, 5).map(([id]) =>
         h('li', {}, this.operation(id)?.description || id))),
-      !this.labShown() && this.run?.lab_id && h('div', { class: 'hud-row' },
+      this.playback && !this.labShown() && h('div', { class: 'hud-row muted' }, 'This recording has no lab layout to show in 3D.'),
+      !this.playback && !this.labShown() && this.run?.lab_id && h('div', { class: 'hud-row' },
         this.labKnown === false && this.run.recording_id
           ? h('button', { class: 'btn', onclick: () => this.importLab() }, 'Show in 3D (import its lab from the recording)')
           : h('button', { class: 'btn', onclick: () => this.handlers.onOpenLab(this.run.lab_id) }, 'Show in 3D (open its lab)')),
@@ -222,26 +258,114 @@ export class SimulationView {
     });
   }
 
+  // Playback of a recording: reconstructed from the recording alone, read-only.
   async openRecording(recordingId) {
     await this.handlers.guarded(async () => {
-      const [context, events] = await Promise.all([recordingsApi.context(recordingId), recordingsApi.events(recordingId)]);
-      const meta = context.metadata;
-      const local = this.experiments.list.find((e) => e.id === meta.experiment_id);
-      if (local && this.experiments.experiment?.id !== meta.experiment_id) await this.experiments.load(meta.experiment_id);
+      const source = await RecordingSource.open(recordingId);
       this.source?.close();
       this.source = null;
-      const labs = await fetch('/api/labs').then((r) => r.json()).catch(() => []);
-      this.labKnown = !meta.lab_id || labs.some((l) => l.id === meta.lab_id);
+      const meta = source.context.metadata;
       const run = {
         id: meta.session_id, recording_id: meta.recording_id, experiment_id: meta.experiment_id,
         version: meta.experiment_version, lab_id: meta.lab_id, objective: meta.objective, status: meta.status,
-        result: context.result, fromRecording: true,
+        result: source.context.result, fromRecording: true,
       };
-      this.player.load(run, events);
-      this.player.context = context;
+      this.selection = null;
+      this.timeline.zoom = 1;
+      this.timeline.key = null;
+      this.pb = null;
+      await this.player.openSource(run, source);
+      const model = recordedLayout(source.context);
+      if (model) this.viewport.showReadOnly(model, { onPick: (id) => id && this.select({ kind: 'instrument', id }) });
+      else this.viewport.exitReadOnly();
+      this.viewport.setHighlight([]);
+      this.renderBanner();
+      // Playback needs room for the transport and the timeline (the user's own size is kept if larger).
+      const bottom = parseFloat(getComputedStyle(document.body).getPropertyValue('--bottom')) || 0;
+      if (bottom < 420 && !document.body.classList.contains('hide-bottom')) {
+        document.body.style.setProperty('--bottom', `${Math.min(420, Math.round(window.innerHeight * 0.5))}px`);
+        window.dispatchEvent(new Event('resize'));
+      }
       this.onFrame(true);
-      this.handlers.toast(`Opened recording ${meta.recording_id}: ${events.length} events`);
+      this.handlers.toast(`Playing back ${source.annotations?.name || meta.recording_id}: ${source.timeline.events} events, ${clock(source.timeline.duration_s)}`);
     });
+  }
+
+  leavePlayback() {
+    if (!this.player.source && !this.viewport.readOnly) return;
+    this.player.pause();
+    this.viewport.exitReadOnly();
+    this.viewport.setHighlight([]);
+    this.banner.hidden = true;
+    this.selection = null;
+    this.pb = null;
+  }
+
+  closePlayback() {
+    this.reset();
+    this.render();
+  }
+
+  renderBanner() {
+    const src = this.player.source;
+    this.banner.hidden = !src;
+    if (!src) return;
+    const meta = src.context.metadata;
+    const lab = src.context.layout ? `the recorded lab “${src.context.layout.name}”` : 'no lab layout recorded';
+    this.banner.title = `Recording ${meta.recording_id}: ${src.annotations?.name || meta.experiment_name}. Shown read-only from ${lab}; nothing here runs or changes anything.`;
+    this.banner.replaceChildren(
+      h('span', { class: 'pb-tag' }, '▶ PLAYBACK'),
+      h('span', { class: 'pb-banner-name' }, src.annotations?.name || meta.experiment_name),
+      h('span', { class: 'muted' }, 'read-only'),
+      h('button', { class: 'btn', onclick: () => this.closePlayback() }, 'Exit playback'));
+  }
+
+  // Selecting something in the timeline, the event list or the 3D view: seek to it, highlight its
+  // instruments, show its details.
+  select(sel) {
+    const p = this.player;
+    const tl = p.source?.timeline;
+    if (!tl) return;
+    this.selection = sel;
+    let instruments = [];
+    if (sel.kind === 'operation') {
+      const o = tl.operations.find((x) => x.id === sel.id);
+      if (o?.start_s != null) { p.pause(); p.setTime(o.start_s); }
+      instruments = o?.instruments || [];
+    } else if (sel.kind === 'event') {
+      p.pause();
+      p.setTime(sel.t, true, sel.seq);
+      const e = p.events.find((x) => x.seq === sel.seq);
+      const marker = tl.markers.find((m) => m.seq === sel.seq);
+      const op = e?.data.op || marker?.op;
+      instruments = [e?.data.instance || marker?.instance || e?.source].filter((i) => i && tl.instruments.some((x) => x.id === i));
+      if (!instruments.length && op) instruments = tl.operations.find((x) => x.id === op)?.instruments || [];
+    } else if (sel.kind === 'transfer') {
+      const tr = tl.transfers[sel.index];
+      if (tr) { p.pause(); p.setTime(tr.start_s, true, tr.start_seq); }
+      instruments = [tr?.source, tr?.target].filter(Boolean);
+    } else if (sel.kind === 'instrument') {
+      instruments = [sel.id];
+    }
+    this.viewport.setHighlight(instruments);
+    if (instruments[0] && this.labShown() && sel.kind !== 'instrument') this.viewport.focus(instruments[0]);
+    this.render();
+  }
+
+  onKey(e) {
+    if (!this.playback || TYPING.includes(document.activeElement?.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (this.root.closest('[hidden]')) return; // the Simulation tab is not shown
+    const p = this.player;
+    const keys = {
+      ' ': () => (p.playing ? p.pause() : p.play()),
+      ArrowRight: () => (e.shiftKey ? p.stepOperation(1) : p.stepEvent(1)),
+      ArrowLeft: () => (e.shiftKey ? p.stepOperation(-1) : p.stepEvent(-1)),
+      Home: () => { p.pause(); p.setTime(0); },
+      End: () => { p.pause(); p.setTime(p.end); },
+    };
+    if (!keys[e.key]) return;
+    e.preventDefault();
+    keys[e.key]();
   }
 
   async importLab() {
@@ -281,6 +405,7 @@ export class SimulationView {
   render() {
     if (this.scrubbing) return; // never rebuild the slider under the user's pointer
     this.lastRender = performance.now();
+    if (this.playback) return this.renderPlayback();
     const x = this.experiments.experiment;
     if (!x) return this.root.replaceChildren(h('p', { class: 'hint' }, 'No experiment loaded.'));
     const p = this.player;
@@ -327,6 +452,7 @@ export class SimulationView {
       live && h('span', { class: 'rec' }, h('span', { class: 'rec-dot' }, '●'), ' recording'),
       this.run?.recording_id && !live && h('span', { class: 'rec-links' },
         `recording ${this.run.recording_id}`,
+        h('button', { class: 'link-btn', onclick: () => this.openRecording(this.run.recording_id) }, 'play back'),
         h('a', { class: 'link-btn', href: recordingsApi.downloadUrl(this.run.recording_id), download: '' }, 'export .labrec'),
         h('button', { class: 'link-btn', onclick: () => this.handlers.onLibrary?.() }, 'library')));
 
@@ -348,8 +474,13 @@ export class SimulationView {
 
     const history = h('div', { class: 'sim-col' },
       h('div', { class: 'section-title' }, `Runs of this experiment (${this.runs.length})`),
-      [...this.runs].reverse().slice(0, 8).map((r) => h('div', { class: `sim-run ${this.run?.id === r.id ? 'current' : ''}`, onclick: () => this.view(r.id) },
-        h('span', {}, `v${r.version} · ${OBJECTIVE_LABELS[r.objective] || r.objective}`),
+      [...this.runs].reverse().slice(0, 8).map((r) => h('div', {
+        class: `sim-run ${this.run?.id === r.id ? 'current' : ''}`,
+        // A what-if scenario ran in a copy of the lab, so it is shown from its recording (read-only).
+        onclick: () => (r.scenario_id && r.recording_id && r.status !== 'running' ? this.openRecording(r.recording_id) : this.view(r.id)),
+        title: r.scenario_id ? 'What-if scenario: opens its recording in playback' : '',
+      },
+        h('span', {}, `v${r.version} · ${r.scenario_name ? `scenario “${r.scenario_name}”` : OBJECTIVE_LABELS[r.objective] || r.objective}`),
         h('small', {}, `${r.status}${r.result?.makespan_s ? ` · ${clock(r.result.makespan_s)}` : ''}${r.saved_version ? ` · saved v${r.saved_version}` : ''}`))));
 
     this.root.replaceChildren(...[controls, status, timeline,
@@ -357,6 +488,193 @@ export class SimulationView {
       finished && this.results(),
       this.run && p.events.length > 0 && this.asRunGantt(s),
       h('div', { class: 'sim-grid' }, instruments, log, history)].filter((n) => n instanceof Node));
+  }
+
+  // Playback layout: header, transport (built once per recording so typing and dragging are
+  // never interrupted), the interactive timeline, then state, events and details at the cursor.
+  renderPlayback() {
+    const p = this.player;
+    const src = p.source;
+    if (!this.pb || !this.root.contains(this.pb.root)) {
+      this.pb = {
+        root: h('div', { class: 'pb' }),
+        header: h('div', { class: 'pb-header' }),
+        transport: this.buildTransport(),
+        timeline: h('div', { class: 'pb-timeline-host' }),
+        grid: h('div', { class: 'sim-grid pb-grid' }),
+        results: h('div'),
+      };
+      this.pb.root.append(this.pb.header, this.pb.transport.el, this.pb.timeline, this.pb.grid, this.pb.results);
+      this.root.replaceChildren(this.pb.root);
+    }
+    const meta = src.context.metadata;
+    const tl = src.timeline;
+    const final = p.latest;
+    this.pb.header.replaceChildren(...[
+      h('span', { class: 'pb-tag' }, 'PLAYBACK'),
+      h('strong', {}, src.annotations?.name || meta.experiment_name),
+      h('span', { class: `sim-badge ${tl.status}`, title: 'How the recorded session ended' }, tl.status),
+      h('span', { class: 'muted' }, `${meta.experiment_name} v${meta.experiment_version} · ${OBJECTIVE_LABELS[meta.objective] || meta.objective}${meta.lab_name ? ` · ${meta.lab_name}` : ''}`),
+      h('span', {}, `${tl.events} events · ${clock(tl.duration_s)} simulated`),
+      tl.planned_s != null && h('span', { class: 'muted' }, `planned ${clock(tl.planned_s)}`),
+      final.warnings.length > 0 && h('span', { class: 'text-warning', title: final.warnings.join('\n') }, `${final.warnings.length} warning(s)`),
+      h('span', { class: 'spacer' }),
+      h('span', { class: 'rec-links' }, meta.recording_id,
+        h('a', { class: 'link-btn', href: recordingsApi.downloadUrl(meta.recording_id), download: '' }, 'export .labrec'),
+        h('button', { class: 'link-btn', onclick: () => this.handlers.onLibrary?.() }, 'library')),
+      h('button', { class: 'btn', onclick: () => this.closePlayback() }, 'Exit playback'),
+    ].filter((n) => n instanceof Node));
+    this.updateTransport();
+    const width = (this.root.clientWidth || 900) - 30;
+    const timelineEl = this.timeline.update(tl, { experiment: this.experiment(), selection: this.selection, width });
+    if (timelineEl.parentNode !== this.pb.timeline) this.pb.timeline.replaceChildren(timelineEl);
+    this.timeline.setCursor(p.t);
+
+    const state = p.state();
+    const kinds = Object.fromEntries(tl.instruments.map((i) => [i.id, i]));
+    const name = (id) => kinds[id]?.name || id || 'off deck';
+    const selInst = this.selection?.kind === 'instrument' ? this.selection.id : null;
+    const instruments = h('div', { class: 'sim-col' },
+      h('div', { class: 'section-title' }, `Instruments at ${fine(p.t)}`),
+      Object.entries(state.instruments).map(([id, i]) => h('div', { class: `sim-inst ${i.state} ${selInst === id ? 'selected' : ''}`, onclick: () => this.select({ kind: 'instrument', id }) },
+        h('span', { class: 'dot' }, '●'), h('span', {}, i.name), h('small', {}, i.op || (i.kind === 'virtual' ? 'virtual' : 'idle'), i.commands ? ` · ${i.commands} cmds` : ''))),
+      h('div', { class: 'section-title' }, 'Labware'),
+      Object.entries(state.labware).filter(([id]) => this.labwareInfo()[id]?.kind === 'plate').map(([id, where]) =>
+        h('div', { class: 'sim-lw' }, h('span', {}, id), h('small', {}, state.moving[id] ? `moving to ${name(state.moving[id].to)}` : name(where)))));
+
+    const seq = state.events;
+    const around = p.events.filter((e) => this.showCommands || e.type !== 'instrument.command');
+    const at = around.findIndex((e) => e.seq > seq);
+    const cut = at < 0 ? around.length : at;
+    const shown = around.slice(Math.max(0, cut - 40), cut + 25);
+    const log = h('div', { class: 'sim-col wide' },
+      h('div', { class: 'section-title' }, `Events around the cursor (event ${seq} of ${tl.last_seq})`,
+        h('label', { class: 'toggle' }, h('input', { type: 'checkbox', checked: this.showCommands, onchange: (e) => { this.showCommands = e.target.checked; this.render(); } }), ' firmware commands')),
+      h('div', { class: 'sim-log pb-log' }, shown.map((e) =>
+        h('div', {
+          class: `sim-ev ${e.type.replace('.', '-')} ${e.seq === seq ? 'current' : ''} ${e.seq > seq ? 'future' : ''}`,
+          'data-seq': e.seq, onclick: () => this.select({ kind: 'event', seq: e.seq, t: e.t }),
+        }, h('span', { class: 'mono' }, fine(e.t)), h('span', { class: 'mono muted' }, `#${e.seq}`), describeEvent(e)))));
+
+    this.pb.grid.replaceChildren(instruments, log, h('div', { class: 'sim-col pb-details' }, this.details(state)));
+    this.pb.results.replaceChildren(...[p.t >= p.end - 1e-6 && this.results()].filter((n) => n instanceof Node));
+    // Keep the current event in view inside the log (never scroll the panel itself).
+    const current = this.pb.grid.querySelector('.sim-ev.current');
+    const box = current?.parentElement;
+    if (current && box) box.scrollTop = Math.max(0, current.offsetTop - box.clientHeight / 2);
+  }
+
+  buildTransport() {
+    const p = this.player;
+    const button = (label, title, onclick, cls = 'icon-btn') => h('button', { class: cls, title, onclick }, label);
+    const t = {};
+    t.play = button('▶', 'Play / pause (Space)', () => (p.playing ? p.pause() : p.play()), 'icon-btn play');
+    t.slider = h('input', {
+      type: 'range', min: 0, max: Math.max(p.end, 1), step: 'any', value: p.t, class: 'pb-slider',
+      onpointerdown: () => { this.scrubbing = true; p.pause(); },
+      onpointerup: () => { this.scrubbing = false; this.render(); },
+      oninput: (e) => p.setTime(Number(e.target.value)),
+    });
+    t.time = h('span', { class: 'mono pb-time' });
+    t.seq = h('span', { class: 'mono muted' });
+    t.speed = h('select', { title: 'Playback speed (simulated seconds per second)', onchange: (e) => p.setSpeed(Number(e.target.value)) },
+      PLAYBACK.map(([v, label]) => h('option', { value: v, selected: v === p.playSpeed }, label)));
+    t.seek = h('input', { type: 'text', class: 'pb-seek mono', placeholder: 'h:mm:ss', title: 'Go to a time: 1:02:03, 62:03, 3723 or 1h2m3s',
+      onkeydown: (e) => { if (e.key === 'Enter') go(); } });
+    const go = () => {
+      const value = parseClock(t.seek.value);
+      if (value == null) return this.handlers.toast(`Not a time: “${t.seek.value}” (try 1:02:03)`, 'error');
+      p.pause();
+      p.setTime(Math.min(value, p.end));
+      t.seek.value = '';
+      t.seek.blur();
+    };
+    t.el = h('div', { class: 'pb-transport' },
+      button('⏮', 'Jump to the start (Home)', () => { p.pause(); p.setTime(0); }),
+      button('⇤', 'Previous operation start or end (Shift+←)', () => p.stepOperation(-1)),
+      button('‹', 'Previous event (←)', () => p.stepEvent(-1)),
+      t.play,
+      button('›', 'Next event (→)', () => p.stepEvent(1)),
+      button('⇥', 'Next operation start or end (Shift+→)', () => p.stepOperation(1)),
+      button('⏭', 'Jump to the end (End)', () => { p.pause(); p.setTime(p.end); }),
+      button('■', 'Stop: back to the start, before the first event', () => p.stop()),
+      button('↻', 'Restart: play from the start', () => p.restart()),
+      t.speed, t.slider, t.time, t.seq, t.seek, h('button', { class: 'btn', onclick: go }, 'Go'));
+    t.slider.addEventListener('pointercancel', () => { this.scrubbing = false; });
+    return t;
+  }
+
+  updateTransport() {
+    const t = this.pb?.transport;
+    if (!t) return;
+    const p = this.player;
+    t.play.textContent = p.playing ? '❚❚' : '▶';
+    t.play.title = p.playing ? 'Pause (Space)' : (p.t >= p.end - 1e-6 ? 'Play again from the start (Space)' : 'Play (Space)');
+    t.slider.max = String(Math.max(p.end, 1));
+    if (!this.scrubbing) t.slider.value = String(p.t);
+    t.time.textContent = `${fine(p.t)} / ${clock(p.end)}`;
+    t.seq.textContent = `event ${p.covers(p.t, p.cap) ? p.seq : '…'}/${p.lastSeq}`;
+    if (Number(t.speed.value) !== p.playSpeed) t.speed.value = String(p.playSpeed);
+  }
+
+  // Details of the selection, or of the event at the cursor.
+  details(state) {
+    const p = this.player;
+    const tl = p.source.timeline;
+    const names = Object.fromEntries(tl.instruments.map((i) => [i.id, i.name]));
+    const name = (id) => names[id] || id || 'off deck';
+    const kv = (k, v) => v != null && v !== '' && h('div', { class: 'kv' }, h('span', {}, k), h('span', {}, v));
+    const sel = this.selection;
+    const title = (text) => h('div', { class: 'section-title' }, text, sel && h('button', { class: 'link-btn', onclick: () => { this.selection = null; this.viewport.setHighlight([]); this.render(); } }, 'clear'));
+    const eventDetails = (e) => [
+      kv('Event', `#${e.seq} · ${e.type}`), kv('Time', fine(e.t)), kv('Source', names[e.source] || e.source),
+      e.data.op && h('div', { class: 'kv' }, h('span', {}, 'Operation'),
+        h('button', { class: 'link-btn', title: 'Show this operation', onclick: () => this.select({ kind: 'operation', id: e.data.op }) },
+          `${e.data.op} · ${this.operation(e.data.op)?.description || ''}`)),
+      h('div', { class: 'pb-describe' }, describeEvent(e)),
+      h('pre', { class: 'pb-json' }, JSON.stringify(e.data, null, 1).slice(0, 1500)),
+    ];
+    if (sel?.kind === 'operation') {
+      const o = tl.operations.find((x) => x.id === sel.id);
+      const ir = this.operation(sel.id);
+      const planned = (p.context?.plan?.operations || []).find((x) => x.operation_id === sel.id);
+      if (o) {
+        return [title('Operation'),
+          kv('Id', o.id), kv('Step', ir?.description || o.description), kv('Type', o.type), kv('Plate', o.group),
+          kv('Instruments', o.instruments.map(name).join(', ')),
+          kv('Status', `${o.status}${state.operations[o.id] ? ` (at cursor: ${state.operations[o.id].status})` : ''}`),
+          kv('Ready', o.ready_s != null ? fine(o.ready_s) : null),
+          kv('Ran', o.start_s != null ? `${fine(o.start_s)} – ${o.end_s != null ? fine(o.end_s) : '…'} (${clock((o.end_s ?? tl.duration_s) - o.start_s)})` : 'never started'),
+          o.waited_s > 0.5 && kv('Waited', `${clock(o.waited_s)} after it was ready`),
+          planned && kv('Planned', `${clock(planned.start_s)} – ${clock(planned.end_s)}`),
+          planned?.explanation && h('div', { class: 'hint' }, planned.explanation),
+          o.error && h('div', { class: 'text-error' }, o.error),
+          h('div', { class: 'button-row tight' },
+            o.start_s != null && h('button', { class: 'btn', onclick: () => { p.pause(); p.setTime(o.start_s); } }, 'Go to start'),
+            o.end_s != null && h('button', { class: 'btn', onclick: () => { p.pause(); p.setTime(o.end_s); } }, 'Go to end'))];
+      }
+    }
+    if (sel?.kind === 'transfer') {
+      const tr = tl.transfers[sel.index];
+      if (tr) {
+        return [title('Transfer'), kv('Labware', tr.labware), kv('From', name(tr.source)), kv('To', name(tr.target)),
+          kv('Operation', tr.op), kv('Moving', `${fine(tr.start_s)} – ${tr.end_s != null ? fine(tr.end_s) : '…'}`)];
+      }
+    }
+    if (sel?.kind === 'instrument') {
+      const lane = tl.lanes.find((l) => l.instance === sel.id);
+      const now = state.instruments[sel.id];
+      return [title('Instrument'), kv('Name', name(sel.id)), kv('Id', sel.id), kv('Kind', tl.instruments.find((i) => i.id === sel.id)?.kind),
+        kv('At cursor', now ? `${now.state}${now.op ? ` · ${now.op}` : ''}` : 'not used'),
+        lane && kv('Busy', `${clock(lane.busy_s)} over ${lane.intervals.length} operation(s) (${Math.round((lane.busy_s / Math.max(tl.duration_s, 1)) * 100)}%)`),
+        lane && h('div', { class: 'pb-oplist' }, lane.intervals.map((i) => h('button', { class: 'link-btn', onclick: () => this.select({ kind: 'operation', id: i.op }) }, `${fine(i.start_s)} ${i.op}`)))];
+    }
+    if (sel?.kind === 'event') {
+      const e = p.events.find((x) => x.seq === sel.seq);
+      if (e) return [title('Event'), ...eventDetails(e)];
+    }
+    const e = p.currentEvent();
+    return [h('div', { class: 'section-title' }, 'At the cursor'), ...(e ? eventDetails(e) : [h('div', { class: 'hint' }, 'Before the first event. Step forward (→) or play.')])];
   }
 
   onEventClick(e) {
@@ -443,7 +761,8 @@ export class SimulationView {
       ...failures.map(([op, msg]) => h('div', { class: 'text-error' }, `${op}: ${msg}`)),
       reads.length > 0 ? h('table', { class: 'sim-reads' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Plate'), h('th', {}, 'Read'), h('th', {}, 'Column means (simulated)'))), h('tbody', {}, reads)) : '',
-      this.run?.status === 'completed' && !this.run.saved_version && !this.run.fromRecording ? h('div', { class: 'button-row tight' },
+      this.run?.scenario_id ? h('div', { class: 'hint' }, `What-if scenario “${this.run.scenario_name}”: compare it in the What-if tab; its results are not saved into the experiment.`) : '',
+      this.run?.status === 'completed' && !this.run.saved_version && !this.run.fromRecording && !this.run.scenario_id ? h('div', { class: 'button-row tight' },
         h('button', { class: 'btn primary', onclick: () => this.save() }, 'Save results to experiment'),
         h('label', { class: 'toggle', title: 'Replace duration estimates with the simulated durations (edits operations, detaching a template protocol)' },
           h('input', { type: 'checkbox', id: 'sim-use-durations' }), ' use simulated durations for planning')) : '',

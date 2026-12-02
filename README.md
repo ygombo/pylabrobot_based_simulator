@@ -84,7 +84,35 @@ The **Experiment** tab works with experiments in the Experiment IR (`labsim.ir`)
     state snapshots, with checksums.
   - The **Recordings** library can search, rename, verify, export, import and open
     recordings for playback.
-  - `python -m labsim.recording info|verify|state|events FILE` reads one without the app.
+  - `python -m labsim.recording info|verify|state|events|timeline FILE` reads one without the app.
+- **Playback** (`labsim.playback`) rebuilds a recorded session from the recording alone:
+  - The 3D view shows the recorded lab, read-only and marked as playback, even when it is not
+    one of your labs. Playback never starts or controls a run.
+  - Controls: play, pause, stop, restart, step by event or by operation (also ← → and
+    Shift+← →), jump to start or end, seek to a typed time, and speeds 0.25× to 100× and
+    beyond.
+  - The interactive timeline shows instrument lanes, plates with their waiting periods,
+    transfers, failures, warnings and readings. Clicking an item jumps there, highlights its
+    instrument in 3D and shows the operation or event in detail.
+  - Events load in windows around the playhead, so long recordings open instantly. States are
+    tested to equal the live run's exactly.
+- The **What-if** tab (`labsim.whatif`) compares scenarios of an experiment without changing the
+  experiment or the lab:
+  - A scenario can change the objective, the instrument allocation, protocol parameters, role
+    assignments and durations. It can also add copies of instruments (placed in free space) or
+    take instruments out of service.
+  - Every scenario is planned against the baseline: total time, difference, waiting,
+    utilization per instrument, and Gantt charts on one time scale.
+  - The bottleneck comes from the plan's critical chain: the instrument the end time waits
+    for, or "dependencies" when more instruments cannot help.
+  - "Suggest improvements" generates scenarios aimed at the bottleneck and shows what each
+    would gain.
+  - Any scenario can be simulated (recorded, playable). The comparison then shows the
+    simulated time next to the planned one, and which operations took longer than planned.
+  - Two recordings, from the library or a scenario and its baseline, can be compared on aligned
+    timelines.
+  - `python -m labsim.whatif compare|suggest EXPERIMENT_ID` and
+    `python -m labsim.recording compare A B` do the same without the app.
 - `examples/simple_experiment.py --export-ir FILE` / `--experiment FILE` converts between its
   config and the IR, and runs IR files on the simulator.
 
@@ -170,6 +198,8 @@ two plates, a heater-shaker and a plate reader.
 | `src/labsim/ai/` | Experiment assistant: Claude structured-output proposals, provenance checks, audit trail |
 | `src/labsim/engine/` | Simulation engine: IR execution on simulated PyLabRobot instruments, events, run processes |
 | `src/labsim/recording/` | Recording: .labrec format, writer, reader (seek, verify), library store, CLI |
+| `src/labsim/playback/` | Playback: states at any time or event, event windows, steps, the as-run timeline |
+| `src/labsim/whatif/` | What-if analysis: scenarios on copies, bottleneck analysis, generated scenarios, scenario and recording comparison |
 | `src/labsim/app/` | FastAPI server and the browser workspace (`static/`, Three.js copied into the repo) |
 | `examples/` | End-to-end protocols |
 | `tests/` | Unit and API tests, an example run; `tests/ui/` is a headless-browser smoke test |

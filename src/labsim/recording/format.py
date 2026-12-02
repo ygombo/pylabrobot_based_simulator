@@ -83,6 +83,7 @@ class RecordingConfig(BaseModel):
   speed: Optional[float] = None
   snapshots: SnapshotPolicy = Field(default_factory=SnapshotPolicy)
   labsim_version: str = ""
+  scenario: Optional[Dict[str, Any]] = Field(default=None, description="What-if scenario simulated (id, name, variation), if any")
 
 
 class RecordingMetadata(BaseModel):
@@ -104,6 +105,7 @@ class RecordingMetadata(BaseModel):
   instruments: int = 0
   events: int = 0
   snapshots: int = 0
+  scenario_name: Optional[str] = None
 
 
 class ManifestEntry(BaseModel):
@@ -153,3 +155,4 @@ class RecordingSummary(BaseModel):
   format_version: int
   size_bytes: int
   sealed: bool
+  scenario_name: Optional[str] = None
