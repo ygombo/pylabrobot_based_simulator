@@ -115,7 +115,7 @@ def create_app(data_dir: Optional[Path] = None, seed: bool = True, assistant_bac
   app.state.experiments = experiment_store
   app.include_router(build_router(store, experiment_store, on_delete=scenarios.delete_all))
   app.state.assistant = assistant_api.make_assistant(store, experiment_store, root, assistant_backend)
-  app.include_router(assistant_api.build_router(app.state.assistant, store, experiment_store))
+  app.include_router(assistant_api.build_router(app.state.assistant, store, experiment_store, runs))
   app.state.assistant.scenarios, app.state.assistant.runs = scenarios, runs  # what-if context, kept scenarios
   app.state.runs = runs
   app.state.recordings = recordings

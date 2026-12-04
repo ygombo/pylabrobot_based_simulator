@@ -28,10 +28,14 @@ def lab_for(experiment: Experiment, twin: Optional[TwinStore]) -> Tuple[Optional
     return None, twin.definitions()
 
 
-def validate(experiment: Experiment, twin: Optional[TwinStore] = None) -> ExperimentReport:
+def validate(experiment: Experiment, twin: Optional[TwinStore] = None, layout: Optional[LabLayout] = None) -> ExperimentReport:
   """Full validation: IR checks, the template's parameter rules, the bound lab, and the workflow
-  (order-dependent checks)."""
-  layout, definitions = lab_for(experiment, twin)
+  (order-dependent checks). `layout` stands in for a lab that is not saved yet (one the
+  assistant proposes)."""
+  if layout is not None:
+    definitions = twin.definitions() if twin is not None else {}
+  else:
+    layout, definitions = lab_for(experiment, twin)
   template = template_for(experiment)
   required = [p.name for p in template.parameters if p.required] if template else []
   report = validate_experiment(experiment, layout, definitions, required_parameters=required)

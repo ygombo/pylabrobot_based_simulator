@@ -10,18 +10,21 @@ import { CSS2DObject, CSS2DRenderer } from 'three/addons/CSS2DRenderer.js';
 import { roundPose } from './editor.js';
 
 const DEG = Math.PI / 180;
-const COLORS = {
-  background: 0x161a21,
-  floor: 0x1f2530,
-  gridMinor: 0x2a3140,
-  gridMajor: 0x3a4456,
-  boundary: 0x6b7a90,
-  edge: 0x0b0d10,
-  selected: 0xffffff,
-  error: 0xff4d4f,
-  warning: 0xf5a524,
-  measure: 0x38bdf8,
+// Scene colours for the light and dark themes (js/theme.js); setTheme() swaps them in place.
+const PALETTES = {
+  light: {
+    background: 0xeceff2, floor: 0xf7f8f9, gridMinor: 0xdde1e6, gridMajor: 0xc3c9d1,
+    boundary: 0x8a939f, edge: 0x3a3a3a, selected: 0x10375c, error: 0xc62828,
+    warning: 0xda841f, measure: 0x2274a5, sky: 0xffffff, ground: 0x8a939f, skyIntensity: 1.7,
+  },
+  dark: {
+    background: 0x1b1e22, floor: 0x25292e, gridMinor: 0x2f343b, gridMajor: 0x464d57,
+    boundary: 0x7a8592, edge: 0x0b0d10, selected: 0xffffff, error: 0xef5350,
+    warning: 0xf0b54a, measure: 0x4ea3d8, sky: 0xdde6f5, ground: 0x202630, skyIntensity: 1.6,
+  },
 };
+const themeNow = () => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+const COLORS = { ...PALETTES[themeNow()] };
 
 export class Viewport {
   constructor(container, editor, { onDropDefinition, onStatus }) {
@@ -36,7 +39,10 @@ export class Viewport {
     this.simDown = new Map(); // instance id -> fault, while a simulated instrument is down (labsim.failures)
     this.simLabware = new Map(); // labware id -> { group, size }
     this.simFrame = null;
+    this.simColor = new Map(); // instance id -> colour of the plate group it is working for
+    this.simTrails = new Map(); // labware id -> the arc it is travelling along
     this.readOnly = null; // { model, onPick } while a recording is played back
+    this.viewOnly = false; // Experiment mode: the lab is shown, never edited
     this.showLabels = true;
     this.snap = true;
     this.mode = 'translate';
@@ -59,7 +65,8 @@ export class Viewport {
     this.orthoHalfHeight = 3000;
     this.camera = this.perspectiveCamera;
 
-    this.scene.add(new THREE.HemisphereLight(0xdde6f5, 0x202630, 1.6));
+    this.sky = new THREE.HemisphereLight(COLORS.sky, COLORS.ground, COLORS.skyIntensity);
+    this.scene.add(this.sky);
     const sun = new THREE.DirectionalLight(0xffffff, 1.6);
     sun.position.set(-3000, -5000, 9000);
     this.scene.add(sun);
@@ -165,6 +172,21 @@ export class Viewport {
     }
   }
 
+  // Recolour the scene for the light or dark theme without rebuilding the lab.
+  setTheme(theme) {
+    Object.assign(COLORS, PALETTES[theme] || PALETTES.light);
+    this.scene.background.setHex(COLORS.background);
+    this.sky.color.setHex(COLORS.sky);
+    this.sky.groundColor.setHex(COLORS.ground);
+    this.sky.intensity = COLORS.skyIntensity;
+    if (this.model.lab) {
+      this.environment.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
+      this.buildEnvironment();
+    }
+    for (const { edges } of this.simLabware.values()) edges?.material.color.setHex(COLORS.edge);
+    this.refreshHighlights();
+  }
+
   _instanceKey(instance) {
     const dims = this.model.dimensions(instance);
     const definition = this.model.definition(instance.definition_id);
@@ -217,10 +239,11 @@ export class Viewport {
     div.className = `instrument-label state-${instance.state}`;
     div.textContent = instance.name;
     const label = new CSS2DObject(div);
-    label.position.set(0, 0, dims.height_mm + 40);
+    // At the front top edge: plates sitting on the instrument stay readable.
+    label.position.set(0, isFurniture ? 0 : -dims.depth_mm / 2, dims.height_mm + 40);
     label.visible = this.showLabels;
     group.add(label);
-    return { group, mesh, edges, label };
+    return { group, mesh, edges, label, furniture: isFurniture };
   }
 
   sync() {
@@ -288,7 +311,11 @@ export class Viewport {
         : highlighted || busy ? COLORS.measure
         : severity === 'warning' ? COLORS.warning : COLORS.edge;
       edges.material.color.setHex(color);
-      mesh.material.emissive.setHex(severity === 'error' || down ? 0x550000 : busy ? 0x0e6a8f : highlighted ? 0x0c4a66 : selected.has(id) ? 0x1d2a3d : 0x000000);
+      const busyColor = this.simColor.get(id);
+      if (severity === 'error' || down) mesh.material.emissive.setHex(0x550000);
+      else if (busy && busyColor) mesh.material.emissive.set(busyColor).multiplyScalar(0.55);
+      else mesh.material.emissive.setHex(busy ? 0x0e6a8f : highlighted ? 0x0c4a66 : selected.has(id) ? 0x1d2a3d : 0x000000);
+      if (busy && busyColor) edges.material.color.set(busyColor);
       if (!busy) mesh.material.emissiveIntensity = 1;
       label.element.classList.toggle('highlighted', highlighted);
       label.element.classList.toggle('sim-busy', busy);
@@ -299,6 +326,10 @@ export class Viewport {
       label.element.classList.toggle('selected', selected.has(id));
       label.element.classList.toggle('has-error', severity === 'error');
       label.visible = this.showLabels || selected.has(id) || highlighted || busy || down;
+      // While a run is shown, furniture is scenery: its label only gets in the way.
+      if (this.simFrame && this.objects.get(id)?.furniture && !selected.has(id)) label.visible = false;
+      label.element.classList.toggle('sim-idle', !!this.simFrame && !busy && !down);
+      if (busy && busyColor) label.element.style.borderColor = busyColor; else label.element.style.removeProperty('border-color');
     }
   }
 
@@ -322,10 +353,18 @@ export class Viewport {
   }
 
   frame(view = 'iso') {
-    // Fit the workspace floor and everything standing in it.
+    // Fit the workspace floor and everything standing in it ('fit': only the equipment, closer).
     const ws = this.model.lab.workspace;
     const bounds = new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(ws.width_mm, ws.depth_mm, 0));
-    for (const { mesh } of this.objects.values()) bounds.expandByObject(mesh);
+    if (view === 'fit') {
+      // The equipment, not the furniture it stands on (a bench is mostly empty top).
+      bounds.makeEmpty();
+      for (const { mesh, furniture } of this.objects.values()) if (!furniture) bounds.expandByObject(mesh);
+      if (bounds.isEmpty()) for (const { mesh } of this.objects.values()) bounds.expandByObject(mesh);
+      if (bounds.isEmpty()) return this.frame('iso');
+    } else {
+      for (const { mesh } of this.objects.values()) bounds.expandByObject(mesh);
+    }
     if (view === 'top') {
       this.useCamera(this.orthoCamera);
       const size = bounds.getSize(new THREE.Vector3());
@@ -343,11 +382,11 @@ export class Viewport {
     const sphere = bounds.getBoundingSphere(new THREE.Sphere());
     const fov = this.camera.fov * DEG;
     const fit = Math.min(fov, 2 * Math.atan(Math.tan(fov / 2) * this.camera.aspect));
-    const distance = (sphere.radius / Math.sin(fit / 2)) * 1.05;
+    const distance = (sphere.radius / Math.sin(fit / 2)) * (view === 'fit' ? 1.0 : 1.05);
     const target = sphere.center.clone();
-    target.z = Math.min(target.z, bounds.max.z / 3);
+    target.z = view === 'fit' ? bounds.min.z + (bounds.max.z - bounds.min.z) * 0.55 : Math.min(target.z, bounds.max.z / 3);
     this.orbit.target.copy(target);
-    const direction = new THREE.Vector3(-0.3, -1, 0.85);
+    const direction = view === 'fit' ? new THREE.Vector3(-0.3, -0.9, 1.15) : new THREE.Vector3(-0.3, -1, 0.85);
     this.camera.position.copy(target).add(direction.normalize().multiplyScalar(distance));
     this.orbit.update();
   }
@@ -392,8 +431,13 @@ export class Viewport {
     this.gizmo.setRotationSnap(this.snap ? 15 * DEG : null);
   }
 
+  setViewOnly(viewOnly) {
+    this.viewOnly = viewOnly;
+    this._attachGizmo();
+  }
+
   _attachGizmo() {
-    if (this.readOnly) {
+    if (this.readOnly || this.viewOnly) {
       if (this.gizmo.object) this.gizmo.detach();
       return;
     }
@@ -523,7 +567,7 @@ export class Viewport {
     const canvas = this.renderer.domElement;
     canvas.addEventListener('dragover', (event) => {
       const definitionId = this.draggingDefinition;
-      if (!definitionId || this.readOnly) return;
+      if (!definitionId || this.readOnly || this.viewOnly) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = 'copy';
       this._setPointer(event);
@@ -534,7 +578,7 @@ export class Viewport {
     canvas.addEventListener('drop', (event) => {
       const definitionId = event.dataTransfer.getData('application/x-labsim-definition') || this.draggingDefinition;
       this._hideGhost();
-      if (!definitionId || this.readOnly) return;
+      if (!definitionId || this.readOnly || this.viewOnly) return;
       event.preventDefault();
       this._setPointer(event);
       const drop = this._dropPoint();
@@ -617,14 +661,21 @@ export class Viewport {
     const { state, moves } = frame;
     const busy = new Map();
     const down = new Map();
+    const colors = new Map();
     for (const [id, inst] of Object.entries(state.instruments)) {
-      if (inst.state === 'busy' && this.objects.has(id)) busy.set(id, frame.describe(inst.op));
+      if (inst.state === 'busy' && this.objects.has(id)) {
+        busy.set(id, frame.describe(inst.op));
+        const c = frame.colorOf?.(inst.op);
+        if (c) colors.set(id, c);
+      }
       if (inst.state === 'down' && this.objects.has(id)) down.set(id, inst.fault || '');
     }
     const differs = (a, b) => a.size !== b.size || [...a].some(([k, v]) => b.get(k) !== v);
-    const changed = differs(busy, this.simBusy) || differs(down, this.simDown);
+    const changed = !this.simFrameShown || differs(busy, this.simBusy) || differs(down, this.simDown) || differs(colors, this.simColor);
+    this.simFrameShown = true;
     this.simBusy = busy;
     this.simDown = down;
+    this.simColor = colors;
     if (changed) this.refreshHighlights();
 
     const moving = new Map(moves.map((m) => [m.labware, m]));
@@ -646,6 +697,7 @@ export class Viewport {
           const position = a.position.clone().lerp(b.position, p);
           position.z += Math.sin(Math.PI * p) * 250; // lifted on the way
           pose = { position, yaw: a.yaw + (b.yaw - a.yaw) * p, moving: true };
+          this._trail(lw, a.position, b.position, info.color);
         } else pose = a || b;
       } else if (where) {
         const list = occupants[where];
@@ -659,21 +711,63 @@ export class Viewport {
       visual.label.element.classList.toggle('moving', !!pose.moving);
     }
     for (const [lw, visual] of this.simLabware) visual.group.visible = seen.has(lw);
+    for (const [lw, trail] of this.simTrails) {
+      if (!moving.has(lw)) {
+        trail.removeFromParent();
+        trail.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
+        this.simTrails.delete(lw);
+      }
+    }
+  }
+
+  // The arc a moving plate travels along, with a ring where it will land.
+  _trail(id, from, to, color) {
+    const key = `${from.x.toFixed(0)},${from.y.toFixed(0)},${to.x.toFixed(0)},${to.y.toFixed(0)}`;
+    const old = this.simTrails.get(id);
+    if (old?.userData.key === key) return;
+    if (old) {
+      old.removeFromParent();
+      old.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
+    }
+    const points = [];
+    for (let i = 0; i <= 32; i += 1) {
+      const u = i / 32;
+      const p = from.clone().lerp(to, u);
+      p.z += Math.sin(Math.PI * u) * 250;
+      points.push(p);
+    }
+    const group = new THREE.Group();
+    group.userData.key = key;
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),
+      new THREE.LineDashedMaterial({ color, dashSize: 30, gapSize: 18, transparent: true, opacity: 0.9 }));
+    line.computeLineDistances();
+    const ring = new THREE.Mesh(new THREE.RingGeometry(70, 86, 40), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
+    ring.position.copy(to).setZ(to.z - 6);
+    group.add(line, ring);
+    this.overlay.add(group);
+    this.simTrails.set(id, group);
   }
 
   clearSim() {
     this.simFrame = null;
+    this.simFrameShown = false;
+    for (const trail of this.simTrails.values()) {
+      trail.removeFromParent();
+      trail.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
+    }
+    this.simTrails.clear();
     for (const visual of this.simLabware.values()) {
       visual.label.element.remove();
       visual.group.removeFromParent();
       visual.group.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
     }
     this.simLabware.clear();
-    if (this.simBusy.size || this.simDown.size) {
+    if (this.simBusy.size || this.simDown.size || this.simColor.size) {
       this.simBusy = new Map();
       this.simDown = new Map();
-      this.refreshHighlights();
+      this.simColor = new Map();
     }
+    this.refreshHighlights();
   }
 
   // Where the index-th of n pieces of labware sits on an instrument: a grid over its top face.
@@ -708,17 +802,17 @@ export class Viewport {
     const group = new THREE.Group();
     group.userData.labware = id;
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), new THREE.MeshStandardMaterial({ color: info.color, roughness: 0.5 }));
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), new THREE.LineBasicMaterial({ color: 0x0b0d10 }));
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), new THREE.LineBasicMaterial({ color: COLORS.edge }));
     group.add(mesh, edges);
     const div = document.createElement('div');
     div.className = 'labware-label';
     div.textContent = info.label || id;
     const label = new CSS2DObject(div);
     label.position.set(0, 0, size[2] / 2 + 12);
-    label.visible = info.kind === 'plate';
+    label.visible = info.tracked ?? info.kind === 'plate';
     group.add(label);
     this.overlay.add(group);
-    visual = { group, mesh, label };
+    visual = { group, mesh, edges, label };
     this.simLabware.set(id, visual);
     return visual;
   }

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
+from labsim.ir.labware import LABWARE_TYPES
 from labsim.ir.models import Experiment
 from labsim.ir.operation_types import catalog
 from labsim.ir.templates import PROTOCOL_TEMPLATES
@@ -27,16 +28,29 @@ unless the user accepts. You never run instruments, never write code, and never 
 times: a deterministic planner computes schedules.
 
 Rules:
-- Never invent critical scientific values. Wavelengths, concentrations, volumes, temperatures,
-  times and organisms come from the user. If one is needed and missing, leave it out and ask in
-  missing_information. Template defaults that are plain conventions (e.g. CO2 5%) may stand,
-  but list them in assumptions.
+- Start from a complete draft. Users often describe an experiment broadly ("run X with these
+  instruments to get Y"). Propose a whole experiment that can be scheduled and simulated right
+  away; the user refines it with you afterwards. Values the user did not give (volumes,
+  concentrations, wavelengths, times, temperatures, plate counts) may be filled with values
+  typical for that kind of assay. Such values are yours, never the user's: no quote, each one
+  listed in assumptions, and the one to three choices that matter most for the outcome asked
+  as questions in missing_information. Use clarify only when you cannot tell what kind of
+  experiment is wanted at all.
 - quote: only fill it with words copied verbatim from the user's latest message that state the
   value ("24 hours", "200 uL"). Otherwise null. The app checks the quote; unverified values are
   shown as your recommendation.
-- Prefer protocol templates. To create an experiment, pick the template that fits and give only
-  the parameters that differ from its defaults. Convert units to the template's units
-  (48 hours -> incubation_h 48; 24 h -> incubation_min 1440 for templates in minutes).
+- Choosing how to build it: when a protocol template fits, use create_experiment and give only
+  the parameters that differ from its defaults (convert units: 48 hours -> incubation_h 48;
+  24 h -> incubation_min 1440 for templates in minutes). When no template fits, use
+  design_experiment and write the protocol step by step following the design reference. The
+  app validates it and sends back what is wrong; fix exactly that.
+- Choosing the lab: use an existing lab whose instruments can do every step (its id in
+  lab_id). If the user names instruments no lab has, or no lab can do the steps, give new_lab
+  with instrument library ids; the app lays the new lab out. Do not build a new lab when an
+  existing one fits, unless the user asks for one.
+- A draft under discussion (in the context) is not created yet. When the user asks to change
+  it, return the whole revised draft again (create_experiment or design_experiment), keeping
+  everything they did not ask to change.
 - To change an experiment built from a template, use parameter_updates; the app regenerates its
   operations. Use other_changes for anything else (instrument assignment, adding, editing or
   removing operations, metadata, binding a lab). Editing operations by hand detaches the
@@ -75,6 +89,50 @@ in C, wavelengths in nm. Labware is referenced by resource id and wells like "A1
 """
 
 
+DESIGN_REFERENCE = """\
+Design reference (design_experiment.design.experiment_json), one JSON object:
+  {"description": str, "objective": str (what the experiment should yield),
+   "protocol": {"name": str, "procedure": [plain-language steps], "assumptions": [str],
+                "parameters": [{"name": snake_case, "value": number | text | [numbers], "unit": str | null}]},
+   "instruments": [role, ...], "resources": [resource, ...], "operations": [operation, ...]}
+A role is a part an instrument plays: {"id", "name", "capabilities": [capabilities from the instrument
+library]}; the app binds roles to the lab's instruments. Moving plates between instruments needs a role
+with plate_transport (a liquid handler's gripper or a robot arm).
+Resources: labware {"id", "name", "kind": "plate" | "tip_rack" | "reservoir", "labware_type",
+"location": role id where it starts}; liquids {"id", "name", "kind": "reagent" | "sample",
+"container": {"labware", "wells"}, "volume_ul_per_well", "composition": {species: uM}}. Every liquid
+drawn must be in a container with enough volume (keep 20 uL dead volume per well). Every transfer
+uses tips from a tip rack, a column of 8 per transfer ("A1:H1", "A2:H2", ...).
+Operations: {"id", "type", "description", "instrument": role id, "parameters", "inputs": [resource
+ids used], "outputs": [resource ids changed], "dependencies": [operation ids], "group": plate label
+like "P1" (shared set-up "SYS")}. To use an instrument on a plate, move the plate there first
+(move_labware with "destination": role id) and back ("destination": "home") at the end.
+estimated_duration_s is optional; the app estimates durations it is not given.
+Labware types: """ + ", ".join(f"{t.id} ({t.description})" for t in LABWARE_TYPES.values()) + """
+Example (one plate, absorbance standard curve):
+"""
+
+
+def _design_example() -> str:
+  """A valid experiment_json, generated from a template so it always matches the IR."""
+  from labsim.ir.models import Source
+  template = PROTOCOL_TEMPLATES["absorbance_standard_curve"]
+  x = template.instantiate("example", "Example", {"plates": 1}, Source.USER, None)
+  data = json.loads(x.model_dump_json(exclude_defaults=True))
+  for key in ("id", "name", "schema_version", "version", "created_at", "updated_at", "lab_id", "status"):
+    data.pop(key, None)
+  for key in ("template", "parameters", "detached"):
+    data["protocol"].pop(key, None)
+  for r in data.get("instruments", []):
+    r.pop("assignment_source", None)
+  for r in data.get("resources", []):
+    r.pop("source", None)
+  for o in data.get("operations", []):
+    for key in ("source", "duration_source", "status", "parameter_sources", "estimated_duration_s"):
+      o.pop(key, None)
+  return json.dumps(data, separators=(",", ":"))
+
+
 def _templates_text() -> str:
   out = []
   for t in PROTOCOL_TEMPLATES.values():
@@ -98,7 +156,8 @@ def system_prompt() -> str:
   """Stable across requests (cacheable): no state, no timestamps."""
   objectives = "\n".join(f"- {k}: {v}" for k, v in OBJECTIVES.items())
   return (
-    f"{RULES}\nProtocol templates:\n{_templates_text()}\n\n{CHANGE_REFERENCE}\n{SCENARIO_REFERENCE}\n"
+    f"{RULES}\nProtocol templates:\n{_templates_text()}\n\n{DESIGN_REFERENCE}{_design_example()}\n\n"
+    f"{CHANGE_REFERENCE}\n{SCENARIO_REFERENCE}\n"
     f"Operation types:\n{_operations_text()}\n\nScheduling objectives:\n{objectives}\n"
   )
 
@@ -217,9 +276,13 @@ def user_message(
   history: List[Dict[str, str]],
   feedback: Optional[str] = None,
 ) -> str:
+  library = [f"  - {d.id}: {d.name} ({', '.join(d.capabilities)}; {d.category.value})"
+             for d in definitions.values() if d.category.value != "furniture"]
   parts = ["Labs:", *(_lab_text(lab, definitions) for lab in labs),
-           f"The lab open in the workspace: {current_lab_id or 'none'}"]
-  parts.append(experiment_section or "No experiment is selected: a request to build something means create_experiment.")
+           f"The lab open in the workspace: {current_lab_id or 'none'}",
+           "Instrument library (definition ids for new_lab):\n" + "\n".join(library)]
+  parts.append(experiment_section or "No experiment is selected: a request to build something means create_experiment "
+               "(a template fits) or design_experiment.")
   if history:
     parts.append("Conversation so far (oldest first):")
     for turn in history[-6:]:

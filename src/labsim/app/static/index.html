@@ -5,6 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>labsim workspace</title>
   <link rel="icon" href="data:,">
+  <script>
+    // Theme before the first paint (js/theme.js owns it afterwards).
+    try {
+      const t = localStorage.getItem('labsim.theme');
+      document.documentElement.dataset.theme = t === 'dark' || t === 'light' ? t
+        : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    } catch { /* follow the stylesheet default */ }
+  </script>
+  <link rel="stylesheet" href="/static/vendor/fonts/montserrat/montserrat.css">
   <link rel="stylesheet" href="/static/app.css">
   <script type="importmap">
     {
@@ -18,18 +27,32 @@
 <body>
   <header class="topbar">
     <div class="brand"><span class="logo">◇</span> labsim <span class="muted">workspace</span></div>
-    <div class="group">
+    <div class="segmented mode-switch" title="Experiment: protocol, schedule and run. Lab layout: edit the lab in 3D.">
+      <button id="mode-experiment" class="seg">Experiment</button>
+      <button id="mode-lab" class="seg">Lab layout</button>
+    </div>
+    <div class="group xp-tools">
+      <select id="xp-select" title="Open an experiment"></select>
+      <span id="xp-lab" class="muted xp-lab"></span>
+      <button id="xp-new" class="btn" title="Create an experiment from a protocol template">New</button>
+    </div>
+    <nav id="xp-steps" class="group xp-tools xp-steps"></nav>
+    <div class="group xp-tools push">
+      <button id="xp-recordings" class="btn" title="Recorded simulation sessions (.labrec)">Recordings</button>
+      <button id="xp-assistant-toggle" class="btn" title="Show or hide the AI assistant">Assistant</button>
+    </div>
+    <div class="group lab-tools">
       <button id="toggle-left" class="icon-btn" title="Show or hide the library">☰</button>
       <select id="lab-select" title="Open a lab"></select>
       <button id="new-lab" class="btn" title="Create a lab">New</button>
       <button id="save" class="btn primary" title="Save (Ctrl+S)">Save</button>
       <button id="import" class="btn" title="Import a layout file">Import</button>
       <button id="export" class="btn" title="Download the saved layout">Export</button>
-      <button id="delete-lab" class="btn subtle" title="Delete this lab">Delete lab</button>
+      <button id="delete-lab" class="btn subtle" title="Delete this lab">Delete</button>
       <button id="open-recordings" class="btn" title="Recorded simulation sessions (.labrec)">Recordings</button>
       <input id="import-file" type="file" accept=".json,application/json" hidden>
     </div>
-    <div class="group">
+    <div class="group lab-tools push">
       <button id="undo" class="icon-btn" title="Undo (Ctrl+Z)">↶</button>
       <button id="redo" class="icon-btn" title="Redo (Ctrl+Y)">↷</button>
       <span class="sep"></span>
@@ -43,6 +66,7 @@
       <button id="toggle-bottom" class="icon-btn" title="Show or hide the issues panel">▁</button>
       <button id="toggle-right" class="icon-btn" title="Show or hide properties">◨</button>
     </div>
+    <button id="theme-toggle" class="icon-btn" title="Switch theme"></button>
   </header>
 
   <aside id="library" class="panel left"></aside>
@@ -77,6 +101,7 @@
     <div id="whatif" class="tab-body" data-pane="whatif" hidden></div>
     <div id="simulation" class="tab-body" data-pane="simulation" hidden></div>
   </section>
+  <main id="xp" class="xp" hidden></main>
   <div id="toasts"></div>
   <input id="experiment-import-file" type="file" accept=".json,application/json" hidden>
 

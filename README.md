@@ -28,7 +28,49 @@ known limits.
 .venv/bin/labsim app            # then open http://127.0.0.1:8000 (data is stored in ./data)
 ```
 
-An interactive 3D layout editor for the lab:
+The workspace has two modes, switched at the top left. The ☾ / ☀ button at the top right
+switches between the light and dark themes; until you pick one, the app follows your system setting.
+
+**Experiment** (the default) takes an experiment through four steps, each on its own page:
+
+0. **Design** (where a first visit starts): describe what you want to run in your own words,
+   e.g. "an ELISA on 2 plates with a washer, an incubator and a reader, to get a standard curve
+   at 450 nm". The assistant drafts the whole experiment:
+   - the protocol, from a template when one fits, otherwise written step by step;
+   - the lab, an existing one or a new one built from the instrument library;
+   - the planned time and bottleneck, calculated by the planner.
+
+   Values you did not give are marked as the assistant's choice, with the questions that matter
+   most. **Build & run** creates the experiment (and the lab), stores the best schedule and
+   starts the simulation. Keep talking to refine it ("use 4 plates", "shorter incubation"):
+   each change shows its effect on the planned time, and **Apply & re-run** runs the new
+   version. It needs Anthropic credentials (see the Assistant tab below).
+1. **Protocol**: the steps listed by plate in the order they run, each with its instrument and
+   estimated duration. Validation problems are listed above them. Click a step to see or edit it
+   beside the list, together with the parameters and instrument assignments. A dependency graph
+   is one click away.
+2. **Schedule**: the chosen schedule in numbers (total time, best possible time, plate waiting,
+   busiest instrument) above the comparison of scheduling objectives and a Gantt chart of every
+   instrument and plate. What-if scenarios are on the same page.
+3. **Run**: the simulation with the lab in 3D:
+   - Before the start, the planned schedule.
+   - During the run, a status tile per instrument (working, idle, holding a plate, down) with
+     the step it runs, and plates moving in 3D along their arcs. Tabs below: the timeline,
+     a plate tracker (where each plate is, its progress, its next step, time waited), and
+     the events in plain words.
+   - At the end, the Results tab:
+     - the outcome and the total time against the plan;
+     - each plate read as a heat map or by condition, with mean, SD and CV per condition;
+     - a standard curve with R² when the protocol varies one component;
+     - each plate's history, and instrument use;
+     - a CSV download of every well.
+
+   An experiment with validation errors cannot be started. The page says why.
+
+The header shows each step's state (valid or not, the planned time, the run's status). The
+assistant opens beside any step. The lab is shown, never edited, in this mode.
+
+**Lab layout** is an interactive 3D layout editor for the lab:
 
 - Drag instruments from the library onto the floor or a bench top, or click one to place it in
   free space.
@@ -68,8 +110,9 @@ The **Experiment** tab works with experiments in the Experiment IR (`labsim.ir`)
     answer questions from the planner's numbers and the what-if analysis.
   - Asked "what if ...", it proposes a what-if scenario. The app plans it on copies and shows
     the result, and "Add to What-if" keeps it there (tagged AI). Nothing is changed or simulated.
-  - It asks for critical values instead of inventing them. A value counts as yours only when
-    your own words are quoted; everything else is shown as an AI recommendation.
+  - When you describe an experiment broadly, it fills in typical values so the draft can run,
+    lists them as its choices and asks about the ones that matter most. A value counts as yours
+    only when your own words are quoted; everything else is shown as an AI recommendation.
   - Nothing changes until you accept a proposal. It needs `ANTHROPIC_API_KEY` or
     `ant auth login`; without credentials it is off and everything else works.
 - The **Simulation** tab runs the experiment in the simulator (`labsim.engine`), generically from
@@ -137,6 +180,9 @@ The **Experiment** tab works with experiments in the Experiment IR (`labsim.ir`)
   - From the command line: `python -m labsim.failures example|check|run`.
 - `examples/simple_experiment.py --export-ir FILE` / `--experiment FILE` converts between its
   config and the IR, and runs IR files on the simulator.
+- `examples/experiments/dye_calibration_curve.json` is a ready-to-import experiment (an
+  8-point dye calibration on 3 plates, read at 430 nm and at 600 nm for background). To use
+  it, open the Protocol page, click **Import** in the panel on the right, then go to Run.
 
 The same logic is available without the UI in `labsim.twin` (models, geometry, validation,
 placement, store) and over HTTP (see `/docs` while the app runs).
@@ -231,7 +277,7 @@ two plates, a heater-shaker and a plate reader.
 | `src/labsim/ir/` | Experiment IR: schema, validation, protocol templates, changes, versioned store |
 | `src/labsim/workflow/` | Workflow engine: dependency graph, ordered checks, instrument occupancy, bounds |
 | `src/labsim/planning/` | Scheduling: deterministic planner, objectives, explanations, schedule verification |
-| `src/labsim/ai/` | Experiment assistant: Claude structured-output proposals, provenance checks, audit trail |
+| `src/labsim/ai/` | Experiment assistant: Claude structured-output proposals (templates, step-by-step designs, changes, scenarios), provenance checks, audit trail |
 | `src/labsim/engine/` | Simulation engine: IR execution on simulated PyLabRobot instruments, events, run processes |
 | `src/labsim/recording/` | Recording: .labrec format, writer, reader (seek, verify), library store, CLI |
 | `src/labsim/playback/` | Playback: states at any time or event, event windows, steps, the as-run timeline |

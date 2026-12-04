@@ -1090,6 +1090,227 @@ architecture. Each started from measurement or inspection, not a guess.
     (problems, exit 1) from drift in meaning (warnings), so it is useful both after an upgrade
     and in CI.
 
+### After Milestone 12: the Experiment mode (UX)
+
+User feedback after Milestone 12: the workspace was hard to use, it was unclear how to run an
+experiment, and the output was unclear. The cause was the structure. Everything sat around the
+layout editor: the experiment lived in a side tab plus six bottom tabs, and the run was squeezed
+into a strip below the 3D view.
+
+- **Two modes.** **Experiment** (the default) and **Lab layout** (the editor, unchanged). The
+  Experiment mode is three full pages with a step indicator in the header: Protocol → Schedule
+  → Run.
+- **Protocol page.** A readable list of the steps, by plate, in the planned order. Each step
+  shows its planned start, instrument assignment, duration, critical-path mark, and validation
+  state. A group with no plate is "Shared steps". Validation issues are listed on top.
+- **Schedule page.** Key numbers of the chosen plan above the plan comparison and the Gantt
+  chart. What-if scenarios are on the same page.
+- **Run page.** Controls and a large status line, then the 3D view beside a "Now" panel:
+  - The panel shows the running steps with progress, the next steps by plan, and the
+    instruments and plates.
+  - Below: the planned Gantt before a run, the as-run Gantt during and after it, the results,
+    the event log, and earlier runs.
+- **Results as heat maps.** Plate reads are shown as heat maps, with well values on hover and
+  the column means kept underneath. This applies in both modes.
+- **Runs need a valid experiment.** A run of an experiment with validation errors is refused in
+  the UI, with the reason. Before, such a run started and failed with a raw error.
+- **Starting point.** On a first visit, the workspace opens a runnable experiment.
+
+Design decisions:
+
+60. **One set of views, two layouts.** The Experiment mode moves the existing elements into its
+    pages and puts them back on the way out. A comment marker keeps each element's place. The
+    two modes therefore cannot drift apart, and every existing behaviour carries over: editing,
+    previewed diffs, plan comparison, what-if, failure injection, playback, and the assistant.
+    `SimulationView` renders the same pieces either stacked (Lab mode) or into slots (Run page).
+61. **The Experiment mode shows the lab and never edits it.** The viewport is view-only (no
+    gizmo, no drops), and the layout keyboard shortcuts are off. The experiment's own lab is
+    opened automatically, unless the layout has unsaved edits, in which case the page says so.
+
+Files:
+- New: `app/static/js/xpmode.js`.
+- Changed: `index.html` (mode switch, experiment toolbar, `#xp`), `app.css`, `main.js`
+  (mode wiring, tab requests routed to steps, first-visit experiment), `simulation.js` (render
+  pieces and slots, the "Now" and "Ready" panels, the planned Gantt, heat maps, the start
+  guard), `viewport.js` (`setViewOnly`), `tests/ui/smoke.mjs` (9 new checks).
+
+### After Milestone 12: a run monitor and usable results (UX, second pass)
+
+User feedback: the output should be easier to use, along the lines of commercial lab schedulers
+such as Cellario (order tracking, an instrument status board, plate tracking and a data handoff),
+and the visualization could be better.
+
+- **Instrument status board** beside the 3D view: one tile per instrument with its state
+  (Working, Idle, Holding a plate, Down), the step it runs with progress, and the plates on it.
+  "Up next" follows.
+- **Run page tabs** under the 3D view: Timeline (the Gantt), Plates, Events, Results and
+  Earlier runs. A finished run opens on Results.
+- **Plates tab** (plate tracking): every plate's status, location, current step, progress,
+  next step and time waited, at the time shown.
+- **Events tab:** the log in plain words (step descriptions and instrument names, not ids).
+  Alerts (failures, delays, recoveries) stand out. Filters: main events, everything, and
+  firmware commands.
+- **Results** (`results.js`):
+  - Outcome tiles: outcome, total time against the plan, steps, and plates read.
+  - Per plate read: a heat map, or a layout view coloured by condition. Clicking a condition
+    highlights its wells.
+  - A table per condition (n, mean, SD, CV%).
+  - A standard curve (replicates, mean ± SD, linear fit, R²) when one component varies over
+    3 or more levels.
+  - CSV export: one row per well with condition, concentration and read time, for one plate
+    or all.
+  - A Summary of instrument use and plate waiting.
+  - Plate history: each plate's steps and moves, with the time it waited before each.
+- **3D view:**
+  - A busy instrument glows in its plate group's colour.
+  - A moving plate draws its arc and a landing ring.
+  - Instrument labels sit on the front edge so plates on a deck stay readable. Furniture
+    labels hide during a run, and idle labels are dimmed. Only tracked plates are labelled.
+  - The Run page frames the equipment, not the floor. Fit, 3D, Top and Labels buttons sit
+    over the view.
+
+Design decisions:
+
+62. **Plate layouts come from the protocol, not the simulator.** Conditions are wells that
+    received the same liquids, worked out from the transfer steps and the reagents'
+    compositions. The same analysis therefore works for any transfer-based protocol, and a
+    recording plays back to the same results. Wells that receive nothing are "Empty". A
+    curve is drawn only when one species varies over at least 3 levels.
+63. **Results stay labelled as simulated.** The CSV carries a `simulated` column, and nothing
+    here changes what is saved into the experiment (saving is unchanged).
+
+Files:
+- New: `app/static/js/results.js`.
+- Changed: `simulation.js` (status board, tabs, plates and events tabs, plain-word events),
+  `viewport.js` (`frame('fit')`, busy colours, move trails, label placement), `xpmode.js`
+  (camera buttons, fit on the Run page), `app.css`, and `tests/ui/smoke.mjs` (5 new checks;
+  2 rewritten for the new layout; 140 checks in all).
+
+### After Milestone 12: light theme after formulatrix.com
+
+The UI now matches the formulatrix.com look. The values below were read from that site's
+theme stylesheets; no logos, names or text were copied.
+- **Palette:**
+  - charcoal header (`#333`) with an orange rule;
+  - white content on a light grey page (`#f3f3f3`);
+  - orange calls to action (`#f7a246`, hover `#e88c40`);
+  - blue links and selection (`#2274a5`, `#10375c`);
+  - text `#333` / `#414042`.
+- **Typography:** Montserrat throughout. Page titles are light (300) with a short orange bar
+  under them, as on the site.
+- **Controls:** flat white controls; Start run, Save and Next are orange.
+- **3D and data:** a light 3D scene, and heat maps from light to dark blue.
+
+64. **Every colour comes from a variable in `:root` of `app.css`**: surfaces, lines, text,
+    accent, brand, header, and one background/ink/line set per status (ok, warn, error, info,
+    and so on). The theme can be changed in one place. JavaScript keeps only the categorical
+    group colours, the 3D scene colours (`COLORS` in `viewport.js`) and the heat map palette
+    (`results.js`).
+65. **The font is bundled** (`static/vendor/fonts/montserrat/`, SIL Open Font License, latin and
+    latin-ext, variable weight 300–700), so the app still works offline, like the bundled Three.js.
+
+### After Milestone 12: dark theme
+
+The header has a theme button (☾ / ☀) that switches between the light theme and a dark one.
+- **Dark palette:** the same layout and brand colours on charcoal greys:
+  - page `#16181b`, panels `#202327`, header `#0e1012` with the orange rule;
+  - orange actions;
+  - a lighter blue (`#4ea3d8`) for links and selection, so it stays readable on dark.
+- **3D:** the scene, floor, grid and edges switch with the theme without rebuilding the lab.
+- **Heat maps:** run dark to light, so low values sit close to the background.
+
+66. **A theme is one variable set.** `:root[data-theme="dark"]` in `app.css` overrides the
+    variables from decision 64 and nothing else, plus a few new variables for the last light-only
+    values (`--glass`, `--stage-bg`, `--input-line`, `--shadow`, `--heat-0` … `--heat-3`).
+    - Heat-map cells are coloured with CSS `color-mix()` over those heat variables, so open
+      maps follow a theme change without being re-rendered.
+    - The 3D view has a light and a dark palette (`PALETTES` in `viewport.js`) and
+      `Viewport.setTheme()` recolours the scene in place.
+67. **The app follows the system setting until the user picks a theme**; the pick is stored in
+    the browser (`localStorage` `labsim.theme`). A small inline script in `index.html` sets
+    `data-theme` before the first paint, so a dark page never flashes light. `js/theme.js` owns
+    the button afterwards and announces changes with a `labsim:theme` event.
+- **Toolbar fix:** the narrow-window toolbar caps for the lab and experiment pickers were
+  overridden by later rules. They are restated after those rules, and the compact toolbar now
+  starts at 1680 px, so the whole toolbar, theme button included, fits from laptop to desktop
+  widths.
+- **Tests:** UI smoke tests now start from the light theme whatever the machine's setting, and
+  4 new checks cover the switch, 3D and heat-map recolouring, persistence across a reload with
+  the toolbar fitting, and switching back (144 checks in all).
+
+### After Milestone 12: describe it, build it, run it (Design step)
+
+The goal is an easy start. A first visit lands on a new first step, **Design**, which is a
+conversation with the assistant. The user describes an experiment broadly ("run X with these
+instruments to get Y"). The assistant drafts all of it, and **Build & run** creates and
+simulates the draft in one click. The conversation then continues on the experiment it made.
+
+- **Drafts:**
+  - A template is used when one fits (`create_experiment`). Otherwise the assistant writes the
+    protocol step by step (`design_experiment`): roles, resources and operations, as JSON
+    following a design reference in the system prompt.
+  - The reference's example is generated from the absorbance template, so it always matches
+    the IR.
+  - Durations the model leaves out are estimated: an operation's own duration, the templates'
+    transfer model, the instrument's typical time, then a default.
+- **Labs:**
+  - An existing lab is used when it can do the steps.
+  - Otherwise the model names instruments from the library (`new_lab`) and `twin/builder.py`
+    lays them out deterministically: bench instruments on benches at the front, tall and
+    storage instruments on the floor behind an aisle, a robot arm in the aisle with the bench
+    instruments facing it.
+  - The layout goes through the same layout validation as any lab. It is kept in the proposal
+    and saved only on acceptance.
+- **The card:** each draft shows:
+  - steps, assay plates, the lab, the protocol outline;
+  - the planner's time and bottleneck (`plan_preview`);
+  - the values the assistant chose, and its questions.
+
+  A change proposed later shows "Planned time a → b".
+- **Build & run** (`POST /api/assistant/proposals/{id}/apply` with `run: true`):
+  - It creates the lab and the experiment, stores the planner's recommended schedule (a new
+    version) and starts a run with the speed chosen on the Run page.
+  - The UI then opens the Run step on the live run. **Apply & re-run** does the same for a change.
+- **Conversations:**
+  - A message carries a `thread_id`. The context holds that thread's turns, the draft under
+    discussion (not created yet), and a short summary of the latest run's plate reads.
+  - A revised draft supersedes the pending one (status `superseded`).
+
+68. **Drafts fill in typical values; provenance shows which.** Until now the rules said never to
+    invent critical values and to ask instead. That made broad requests end in questions, not
+    in something to run. Now the assistant fills gaps with values typical for the assay.
+    - It never quotes them, so they are shown as the assistant's choice.
+    - It lists them as assumptions, and asks about the one to three that matter most.
+    - The quote check (decision from M5) still decides what counts as the user's.
+
+    It is a simulator, so a draft with marked assumptions is a safe place to start.
+69. **The model's JSON becomes IR only through the IR.**
+    - A design is parsed by the `Experiment` model, auto-assigned, then fully validated.
+    - Schema errors, inconsistencies (unknown resources, cycles) and validation errors go back
+      to the model with the app's message. A design gets 3 attempts instead of 2.
+    - On the last attempt, a design that is consistent but does not validate (e.g. not enough
+      liquid) is shown with its problems, so the user can ask for a fix. Build & run stays
+      disabled until it validates.
+70. **Build & run is acceptance.** One click is the "person accepts" step from decision 3 of
+    the architecture. The schedule it stores is the planner's (stored with user provenance,
+    history "planner"); the model still never sets times.
+71. **New labs are simple on purpose.** The builder makes a usable, collision-free layout, not
+    an optimal one. It is ordinary data afterwards, editable in Lab layout mode. Steps with no
+    detailed instrument model (wash, seal, centrifuge, …) run as timed virtual operations, as
+    they already did.
+- **Tests:**
+  - `tests/test_design.py` (13): the builder, designs in existing and new labs, retries with
+    the app's errors, conversations and superseding, Build & run through the API to a
+    completed run.
+  - UI smoke (8 new checks, 152 in all): the Design page, a draft with a new lab, a revision,
+    Build & run to results, the run status in the conversation, a change with its planned-time
+    delta, and Apply & re-run.
+  - The scripted backend (`tests/ui/fake_ai_server.py`) answers these prompts; no API calls.
+- **Not yet tried against the real Claude API** (no credentials in this environment).
+  Everything up to the model's output is tested with scripted outputs. How well the model
+  writes step-by-step designs is unmeasured: watch the "attempts sent back by the app" count
+  on the cards.
+
 ### Files
 
 - Milestone 12:
@@ -1191,8 +1412,8 @@ architecture. Each started from measurement or inspection, not a guess.
 .venv/bin/labsim run EXPERIMENT_ID --save  # plan, simulate, record (and save results) without the browser
 .venv/bin/labsim check --data-dir data     # verify a data directory (after an upgrade or a copy)
 
-.venv/bin/python -m pytest                 # 253 tests: units, golden runs, compatibility, integration, performance guards
-cd tests/ui && npm install && npm test     # headless Chrome, 126 checks (needs Chrome; scripted assistant)
+.venv/bin/python -m pytest                 # 266 tests: units, golden runs, compatibility, integration, performance guards
+cd tests/ui && npm install && npm test     # headless Chrome, 152 checks (needs Chrome; scripted assistant)
 .venv/bin/python tests/test_performance.py # benchmark: 24, 96 and 384 plates
 .venv/bin/python -m labsim.recording verify data/recordings/rec_….labrec
 .venv/bin/python -m labsim.recording timeline data/recordings/rec_….labrec
@@ -1228,6 +1449,9 @@ protocol template. Existing data directories get the experiments added.
   overwrites.
 - Validation compares every pair of instruments, which is fine up to a few hundred.
 - Built-in dimensions and times are estimates (shown as "est." in the UI).
+- Designed experiments (Design step): labs the assistant builds are laid out by simple rules
+  (no robot reach, no on-deck mounting). Durations the model leaves out are estimates. The
+  quality of step-by-step designs from the real model is not measured yet.
 - Starlette prints a deprecation warning about `httpx` in its test client. It is harmless.
 - Experiment IR (M2):
   - Experiments are validated against the *saved* lab layout. The panel says so while the open

@@ -1,0 +1,1293 @@
+{
+  "schema_version": 1,
+  "id": "exp_example_dye_cal",
+  "name": "Dye calibration curve, 8 points, 3 plates",
+  "description": "Eight known concentrations of a yellow dye (0-40 uM) in buffer, eight replicate wells each, on three assay plates. Each plate is shaken briefly at 30 C, read at 430 nm (dye peak) and at 600 nm (background, where the dye does not absorb), then returned.",
+  "objective": "Fit an absorbance standard curve at 430 nm and check plate-to-plate agreement and the 600 nm background",
+  "version": 1,
+  "status": "draft",
+  "lab_id": "lab_ea63d7f8e0",
+  "protocol": {
+    "name": "Dye calibration curve with background read",
+    "version": "1",
+    "template": null,
+    "detached": true,
+    "parameters": [],
+    "procedure": [
+      "Fill the reagent plate: 50 uM dye stock in columns 1, 3 and 5; buffer in columns 2, 4 and 6 (one pair per assay plate).",
+      "Pre-heat the heater-shaker to 30 C.",
+      "For each of 3 assay plates: add buffer, then 0, 5, 10, 15, 20, 25, 30 and 40 uL dye to columns 1-8 (8 replicates each), to 50 uL per well. Columns 9-12 stay empty as blanks.",
+      "Shake at 600 rpm, 30 C, for 3 min to mix.",
+      "Read absorbance at 430 nm, then at 600 nm as a background check.",
+      "Return the plate to its carrier."
+    ],
+    "assumptions": [
+      "20 uL dead volume is left in every reagent well.",
+      "The dye absorbs at 430 nm (molar absorptivity 25,000 1/(M*cm)) and not at 600 nm.",
+      "Wells mix during shaking; there is no separate mixing step."
+    ],
+    "validation_status": "unvalidated"
+  },
+  "instruments": [
+    {
+      "id": "liquid_handler",
+      "name": "Liquid handler",
+      "capabilities": [
+        "pipetting"
+      ],
+      "assigned_instance": "liquid_handler",
+      "assignment_source": "default",
+      "notes": ""
+    },
+    {
+      "id": "plate_mover",
+      "name": "Plate mover",
+      "capabilities": [
+        "plate_transport"
+      ],
+      "assigned_instance": "liquid_handler",
+      "assignment_source": "default",
+      "notes": ""
+    },
+    {
+      "id": "incubation",
+      "name": "Heated shaker",
+      "capabilities": [
+        "temperature_control",
+        "shaking"
+      ],
+      "assigned_instance": "heater_shaker",
+      "assignment_source": "default",
+      "notes": ""
+    },
+    {
+      "id": "reader",
+      "name": "Absorbance reader",
+      "capabilities": [
+        "absorbance"
+      ],
+      "assigned_instance": "plate_reader",
+      "assignment_source": "default",
+      "notes": ""
+    }
+  ],
+  "resources": [
+    {
+      "id": "tips",
+      "name": "Tips 1000 uL",
+      "kind": "tip_rack",
+      "labware_type": "hamilton_96_tiprack_1000uL_filter",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "reagents",
+      "name": "Reagent plate",
+      "kind": "plate",
+      "labware_type": "cor_96_wellplate_360uL_Fb",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "dye",
+      "name": "Yellow dye stock (50 uM)",
+      "kind": "reagent",
+      "labware_type": null,
+      "location": null,
+      "container": {
+        "labware": "reagents",
+        "wells": "A1:H1,A3:H3,A5:H5"
+      },
+      "volume_ul_per_well": 165.0,
+      "total_volume_ul": null,
+      "composition": {
+        "dye": 50.0
+      },
+      "quantity": 1,
+      "properties": {
+        "absorptivity_per_m_cm": {
+          "430": 25000.0
+        }
+      },
+      "source": "template"
+    },
+    {
+      "id": "buffer",
+      "name": "Buffer",
+      "kind": "reagent",
+      "labware_type": null,
+      "location": null,
+      "container": {
+        "labware": "reagents",
+        "wells": "A2:H2,A4:H4,A6:H6"
+      },
+      "volume_ul_per_well": 275.0,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "assay1",
+      "name": "Assay plate 1",
+      "kind": "plate",
+      "labware_type": "cor_96_wellplate_360uL_Fb",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "assay2",
+      "name": "Assay plate 2",
+      "kind": "plate",
+      "labware_type": "cor_96_wellplate_360uL_Fb",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    },
+    {
+      "id": "assay3",
+      "name": "Assay plate 3",
+      "kind": "plate",
+      "labware_type": "cor_96_wellplate_360uL_Fb",
+      "location": "liquid_handler",
+      "container": null,
+      "volume_ul_per_well": null,
+      "total_volume_ul": null,
+      "composition": {},
+      "quantity": 1,
+      "properties": {},
+      "source": "template"
+    }
+  ],
+  "operations": [
+    {
+      "id": "preheat",
+      "type": "heat",
+      "description": "Pre-heat to 30 C",
+      "instrument": "incubation",
+      "requirements": [],
+      "parameters": {
+        "temperature_c": 30.0,
+        "wait": true
+      },
+      "inputs": [],
+      "outputs": [],
+      "dependencies": [],
+      "estimated_duration_s": 612.2,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "SYS",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_add_buffer",
+      "type": "transfer",
+      "description": "Add buffer",
+      "instrument": "liquid_handler",
+      "requirements": [],
+      "parameters": {
+        "source": {
+          "labware": "reagents",
+          "wells": "A2:H2"
+        },
+        "steps": [
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A1:H1"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A2:H2"
+            },
+            "volume_ul": 45.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A3:H3"
+            },
+            "volume_ul": 40.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A4:H4"
+            },
+            "volume_ul": 35.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A5:H5"
+            },
+            "volume_ul": 30.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A6:H6"
+            },
+            "volume_ul": 25.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A7:H7"
+            },
+            "volume_ul": 20.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A8:H8"
+            },
+            "volume_ul": 10.0
+          }
+        ],
+        "tips": {
+          "labware": "tips",
+          "wells": "A2:H2"
+        },
+        "change_tips": "never",
+        "liquid": "buffer"
+      },
+      "inputs": [
+        "reagents",
+        "tips"
+      ],
+      "outputs": [
+        "assay1"
+      ],
+      "dependencies": [],
+      "estimated_duration_s": 72.1,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_add_dye",
+      "type": "transfer",
+      "description": "Add dye",
+      "instrument": "liquid_handler",
+      "requirements": [],
+      "parameters": {
+        "source": {
+          "labware": "reagents",
+          "wells": "A1:H1"
+        },
+        "steps": [
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A2:H2"
+            },
+            "volume_ul": 5.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A3:H3"
+            },
+            "volume_ul": 10.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A4:H4"
+            },
+            "volume_ul": 15.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A5:H5"
+            },
+            "volume_ul": 20.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A6:H6"
+            },
+            "volume_ul": 25.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A7:H7"
+            },
+            "volume_ul": 30.0
+          },
+          {
+            "destination": {
+              "labware": "assay1",
+              "wells": "A8:H8"
+            },
+            "volume_ul": 40.0
+          }
+        ],
+        "tips": {
+          "labware": "tips",
+          "wells": "A1:H1"
+        },
+        "change_tips": "never",
+        "liquid": "dye"
+      },
+      "inputs": [
+        "reagents",
+        "tips"
+      ],
+      "outputs": [
+        "assay1"
+      ],
+      "dependencies": [
+        "p1_add_buffer"
+      ],
+      "estimated_duration_s": 62.9,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_load_incubation",
+      "type": "move_labware",
+      "description": "Move plate to the heated shaker",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "destination": "incubation"
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p1_add_dye"
+      ],
+      "estimated_duration_s": 18.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_incubate",
+      "type": "incubate",
+      "description": "Shake to mix, 30 C, 600 rpm, 3 min",
+      "instrument": "incubation",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "duration_s": 180.0,
+        "temperature_c": 30.0,
+        "shake_rpm": 600.0
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [
+        "assay1"
+      ],
+      "dependencies": [
+        "p1_load_incubation",
+        "preheat"
+      ],
+      "estimated_duration_s": 180.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_move_to_reader",
+      "type": "move_labware",
+      "description": "Move plate to the reader",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "destination": "reader"
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p1_incubate"
+      ],
+      "estimated_duration_s": 24.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_read",
+      "type": "detect",
+      "description": "Read absorbance at 430 nm",
+      "instrument": "reader",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "mode": "absorbance",
+        "wavelength_nm": 430.0
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p1_move_to_reader"
+      ],
+      "estimated_duration_s": 29.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_read_background",
+      "type": "detect",
+      "description": "Read background at 600 nm",
+      "instrument": "reader",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "mode": "absorbance",
+        "wavelength_nm": 600
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p1_read"
+      ],
+      "estimated_duration_s": 29.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p1_return",
+      "type": "move_labware",
+      "description": "Return plate to its carrier",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay1",
+        "destination": "home"
+      },
+      "inputs": [
+        "assay1"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p1_read_background"
+      ],
+      "estimated_duration_s": 24.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P1",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_add_buffer",
+      "type": "transfer",
+      "description": "Add buffer",
+      "instrument": "liquid_handler",
+      "requirements": [],
+      "parameters": {
+        "source": {
+          "labware": "reagents",
+          "wells": "A4:H4"
+        },
+        "steps": [
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A1:H1"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A2:H2"
+            },
+            "volume_ul": 45.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A3:H3"
+            },
+            "volume_ul": 40.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A4:H4"
+            },
+            "volume_ul": 35.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A5:H5"
+            },
+            "volume_ul": 30.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A6:H6"
+            },
+            "volume_ul": 25.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A7:H7"
+            },
+            "volume_ul": 20.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A8:H8"
+            },
+            "volume_ul": 10.0
+          }
+        ],
+        "tips": {
+          "labware": "tips",
+          "wells": "A4:H4"
+        },
+        "change_tips": "never",
+        "liquid": "buffer"
+      },
+      "inputs": [
+        "reagents",
+        "tips"
+      ],
+      "outputs": [
+        "assay2"
+      ],
+      "dependencies": [],
+      "estimated_duration_s": 72.1,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_add_dye",
+      "type": "transfer",
+      "description": "Add dye",
+      "instrument": "liquid_handler",
+      "requirements": [],
+      "parameters": {
+        "source": {
+          "labware": "reagents",
+          "wells": "A3:H3"
+        },
+        "steps": [
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A2:H2"
+            },
+            "volume_ul": 5.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A3:H3"
+            },
+            "volume_ul": 10.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A4:H4"
+            },
+            "volume_ul": 15.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A5:H5"
+            },
+            "volume_ul": 20.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A6:H6"
+            },
+            "volume_ul": 25.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A7:H7"
+            },
+            "volume_ul": 30.0
+          },
+          {
+            "destination": {
+              "labware": "assay2",
+              "wells": "A8:H8"
+            },
+            "volume_ul": 40.0
+          }
+        ],
+        "tips": {
+          "labware": "tips",
+          "wells": "A3:H3"
+        },
+        "change_tips": "never",
+        "liquid": "dye"
+      },
+      "inputs": [
+        "reagents",
+        "tips"
+      ],
+      "outputs": [
+        "assay2"
+      ],
+      "dependencies": [
+        "p2_add_buffer"
+      ],
+      "estimated_duration_s": 62.9,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_load_incubation",
+      "type": "move_labware",
+      "description": "Move plate to the heated shaker",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "destination": "incubation"
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p2_add_dye"
+      ],
+      "estimated_duration_s": 18.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_incubate",
+      "type": "incubate",
+      "description": "Shake to mix, 30 C, 600 rpm, 3 min",
+      "instrument": "incubation",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "duration_s": 180.0,
+        "temperature_c": 30.0,
+        "shake_rpm": 600.0
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [
+        "assay2"
+      ],
+      "dependencies": [
+        "p2_load_incubation",
+        "preheat"
+      ],
+      "estimated_duration_s": 180.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_move_to_reader",
+      "type": "move_labware",
+      "description": "Move plate to the reader",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "destination": "reader"
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p2_incubate"
+      ],
+      "estimated_duration_s": 24.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_read",
+      "type": "detect",
+      "description": "Read absorbance at 430 nm",
+      "instrument": "reader",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "mode": "absorbance",
+        "wavelength_nm": 430.0
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p2_move_to_reader"
+      ],
+      "estimated_duration_s": 29.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_read_background",
+      "type": "detect",
+      "description": "Read background at 600 nm",
+      "instrument": "reader",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "mode": "absorbance",
+        "wavelength_nm": 600
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p2_read"
+      ],
+      "estimated_duration_s": 29.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p2_return",
+      "type": "move_labware",
+      "description": "Return plate to its carrier",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay2",
+        "destination": "home"
+      },
+      "inputs": [
+        "assay2"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p2_read_background"
+      ],
+      "estimated_duration_s": 24.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P2",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p3_add_buffer",
+      "type": "transfer",
+      "description": "Add buffer",
+      "instrument": "liquid_handler",
+      "requirements": [],
+      "parameters": {
+        "source": {
+          "labware": "reagents",
+          "wells": "A6:H6"
+        },
+        "steps": [
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A1:H1"
+            },
+            "volume_ul": 50.0
+          },
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A2:H2"
+            },
+            "volume_ul": 45.0
+          },
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A3:H3"
+            },
+            "volume_ul": 40.0
+          },
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A4:H4"
+            },
+            "volume_ul": 35.0
+          },
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A5:H5"
+            },
+            "volume_ul": 30.0
+          },
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A6:H6"
+            },
+            "volume_ul": 25.0
+          },
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A7:H7"
+            },
+            "volume_ul": 20.0
+          },
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A8:H8"
+            },
+            "volume_ul": 10.0
+          }
+        ],
+        "tips": {
+          "labware": "tips",
+          "wells": "A6:H6"
+        },
+        "change_tips": "never",
+        "liquid": "buffer"
+      },
+      "inputs": [
+        "reagents",
+        "tips"
+      ],
+      "outputs": [
+        "assay3"
+      ],
+      "dependencies": [],
+      "estimated_duration_s": 72.1,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P3",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p3_add_dye",
+      "type": "transfer",
+      "description": "Add dye",
+      "instrument": "liquid_handler",
+      "requirements": [],
+      "parameters": {
+        "source": {
+          "labware": "reagents",
+          "wells": "A5:H5"
+        },
+        "steps": [
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A2:H2"
+            },
+            "volume_ul": 5.0
+          },
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A3:H3"
+            },
+            "volume_ul": 10.0
+          },
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A4:H4"
+            },
+            "volume_ul": 15.0
+          },
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A5:H5"
+            },
+            "volume_ul": 20.0
+          },
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A6:H6"
+            },
+            "volume_ul": 25.0
+          },
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A7:H7"
+            },
+            "volume_ul": 30.0
+          },
+          {
+            "destination": {
+              "labware": "assay3",
+              "wells": "A8:H8"
+            },
+            "volume_ul": 40.0
+          }
+        ],
+        "tips": {
+          "labware": "tips",
+          "wells": "A5:H5"
+        },
+        "change_tips": "never",
+        "liquid": "dye"
+      },
+      "inputs": [
+        "reagents",
+        "tips"
+      ],
+      "outputs": [
+        "assay3"
+      ],
+      "dependencies": [
+        "p3_add_buffer"
+      ],
+      "estimated_duration_s": 62.9,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P3",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p3_load_incubation",
+      "type": "move_labware",
+      "description": "Move plate to the heated shaker",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay3",
+        "destination": "incubation"
+      },
+      "inputs": [
+        "assay3"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p3_add_dye"
+      ],
+      "estimated_duration_s": 18.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P3",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p3_incubate",
+      "type": "incubate",
+      "description": "Shake to mix, 30 C, 600 rpm, 3 min",
+      "instrument": "incubation",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay3",
+        "duration_s": 180.0,
+        "temperature_c": 30.0,
+        "shake_rpm": 600.0
+      },
+      "inputs": [
+        "assay3"
+      ],
+      "outputs": [
+        "assay3"
+      ],
+      "dependencies": [
+        "p3_load_incubation",
+        "preheat"
+      ],
+      "estimated_duration_s": 180.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P3",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p3_move_to_reader",
+      "type": "move_labware",
+      "description": "Move plate to the reader",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay3",
+        "destination": "reader"
+      },
+      "inputs": [
+        "assay3"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p3_incubate"
+      ],
+      "estimated_duration_s": 24.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P3",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p3_read",
+      "type": "detect",
+      "description": "Read absorbance at 430 nm",
+      "instrument": "reader",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay3",
+        "mode": "absorbance",
+        "wavelength_nm": 430.0
+      },
+      "inputs": [
+        "assay3"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p3_move_to_reader"
+      ],
+      "estimated_duration_s": 29.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P3",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p3_read_background",
+      "type": "detect",
+      "description": "Read background at 600 nm",
+      "instrument": "reader",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay3",
+        "mode": "absorbance",
+        "wavelength_nm": 600
+      },
+      "inputs": [
+        "assay3"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p3_read"
+      ],
+      "estimated_duration_s": 29.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P3",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    },
+    {
+      "id": "p3_return",
+      "type": "move_labware",
+      "description": "Return plate to its carrier",
+      "instrument": "plate_mover",
+      "requirements": [],
+      "parameters": {
+        "labware": "assay3",
+        "destination": "home"
+      },
+      "inputs": [
+        "assay3"
+      ],
+      "outputs": [],
+      "dependencies": [
+        "p3_read_background"
+      ],
+      "estimated_duration_s": 24.0,
+      "duration_source": "estimate",
+      "constraints": {
+        "earliest_start_s": null,
+        "max_start_delay_s": null
+      },
+      "group": "P3",
+      "status": "pending",
+      "source": "user",
+      "parameter_sources": {}
+    }
+  ],
+  "schedule": null
+}

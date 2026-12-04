@@ -61,7 +61,7 @@ allowed to: `ir.service` (validation also checks workflows and stored schedules)
 | Package | Responsibility | Main types and functions |
 |---|---|---|
 | `labsim.clock`, `simulation`, `world`, `backends` | Virtual time for asyncio; the simulated instruments behind PyLabRobot front ends (liquid handler, Hamilton STAR firmware, plate reader, heater-shaker); liquids and species in wells | `VirtualClock`, `Simulation`, `World`, `Sim*Backend` |
-| `labsim.twin` | Instrument library, lab layouts, 3D geometry, spatial validation, placement, layout store | `InstrumentDefinition`, `LabLayout`, `validate_layout`, `TwinStore` |
+| `labsim.twin` | Instrument library, lab layouts, 3D geometry, spatial validation, placement, lab builder (a layout from a list of instruments), layout store | `InstrumentDefinition`, `LabLayout`, `validate_layout`, `build_lab`, `TwinStore` |
 | `labsim.ir` | The Experiment IR: schema, validation, protocol templates, typed changes, versioned store | `Experiment`, `Operation`, `apply_changes`, `validate_experiment`, `ExperimentStore`, `service` |
 | `labsim.workflow` | Dependency graph, ordered checks, instrument occupancy and plate holds, bounds | `build_workflow`, `Workflow` |
 | `labsim.planning` | Deterministic list scheduler (objectives, pools), explanations and wait attribution; the dispatcher state machine the engine runs live | `plan`, `Plan`, `compare`, `Dispatcher` |
@@ -70,12 +70,17 @@ allowed to: `ir.service` (validation also checks workflows and stored schedules)
 | `labsim.recording` | The `.labrec` format: writer, reader (seek, verify), library store, import/export | `RecordingStore`, `RecordingReader`, `RecordingConfig` |
 | `labsim.playback` | States at any time or event, event windows, steps, the as-run timeline | `PlaybackSession`, `Timeline` |
 | `labsim.whatif` | Scenarios on copies, bottleneck analysis (critical chain), generated improvements and risks, scenario and recording comparison | `Variation`, `derive`, `evaluate`, `compare_scenarios`, `suggest`, `compare_recordings` |
-| `labsim.ai` | The experiment assistant: prompts, closed output schema, proposals (create, modify, scenario), provenance checks, audit trail | `Assistant`, `AssistantOutput`, `Proposal` |
+| `labsim.ai` | The experiment assistant: prompts, closed output schema, proposals (create from a template or a step-by-step design, modify, scenario), conversations, planner previews, provenance checks, audit trail | `Assistant`, `AssistantOutput`, `Proposal` |
 | `labsim.app` | HTTP API and the browser workspace (Three.js, no build step) | `create_app` |
 | `labsim.check` | Read-only integrity and meaning check of a data directory | `check_data_dir` |
 | `labsim.__main__` | The `labsim` command | `labsim run`, `check`, ... |
 
-The browser code (`app/static/js`) is presentation: it renders what the API returns. One mirror
+The browser code (`app/static/js`) is presentation: it renders what the API returns. It has two
+modes over one set of views:
+- **Experiment** (`xpmode.js`): Protocol → Schedule → Run pages.
+- **Lab layout**: the editor with side and bottom panels.
+
+Switching modes moves the views' elements between the two layouts; no view is duplicated. One mirror
 exists on purpose: live runs fold their events in the browser (`player.js` `applyEvent`, a copy
 of `engine.events.apply`). The browser test checks it against the server's fold at many times
 and events of a recording.
@@ -171,8 +176,10 @@ can be carried by a scenario.
 manual edits.
 
 **Assistant output** (`ai/schema.py`): a closed schema used as the structured-output format.
-- `intent`: create, modify, propose_scenario, answer or clarify
-- `new_experiment`, `parameter_updates`, `other_changes`, `scenario`
+- `intent`: create (a template), design (a protocol written step by step), modify,
+  propose_scenario, answer or clarify
+- `new_experiment`, `design` (the experiment as JSON), `new_lab` (instrument library ids),
+  `parameter_updates`, `other_changes`, `scenario`
 - `missing_information`, `assumptions`, `suggested_objective`
 
 Open-ended content (parameter values, changes, variations) travels as JSON strings that the app

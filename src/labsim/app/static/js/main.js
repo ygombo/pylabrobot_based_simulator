@@ -12,9 +12,12 @@ import { RecordingLibrary } from './recordings.js';
 import { SimulationView } from './simulation.js';
 import { WhatIfView } from './whatif.js';
 import { WorkflowView } from './workflow.js';
+import { ExperimentMode } from './xpmode.js';
+import { initTheme } from './theme.js';
 
 const $ = (selector) => document.querySelector(selector);
 const editor = new Editor();
+let xp = null; // the Experiment mode (Protocol → Schedule → Run), created below
 
 // Toasts.
 
@@ -71,6 +74,7 @@ const viewport = new Viewport($('#viewport'), editor, {
   onStatus: (text) => { $('#cursor').textContent = text; },
 });
 window.labsim = { editor, viewport, api }; // handle for debugging and UI tests
+initTheme($('#theme-toggle'), (theme) => viewport.setTheme(theme));
 
 const library = new LibraryPanel($('#library'), editor, {
   onAdd: (definitionId) => guarded(async () => {
@@ -265,6 +269,7 @@ $('#definition-form').addEventListener('submit', async (e) => {
 window.addEventListener('keydown', (e) => {
   const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
   const mod = e.ctrlKey || e.metaKey;
+  if (xp?.active) return; // the lab is not edited in the Experiment mode
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); saveLab(); return; }
   if (typing) return;
   if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? editor.redo() : editor.undo(); return; }
@@ -284,6 +289,7 @@ window.addEventListener('beforeunload', (e) => {
 // Tabs (right: Lab / Experiment; bottom: Layout issues / Operations).
 
 function showTab(group, name) {
+  if (xp?.active && xp.showView(name)) return;
   const nav = document.querySelector(`.tabs[data-group="${group}"]`);
   for (const tab of nav.querySelectorAll('.tab')) tab.classList.toggle('active', tab.dataset.tab === name);
   for (const pane of nav.parentElement.querySelectorAll('.tab-body')) pane.hidden = pane.dataset.pane !== name;
@@ -416,7 +422,7 @@ player.addEventListener('reset', publishRunStatus);
 }
 
 experiments.addEventListener('selection', () => {
-  if (experiments.selectedOp) showTab('right', 'experiment');
+  if (experiments.selectedOp && !xp?.active) showTab('right', 'experiment');
   highlightForExperiment();
 });
 experiments.addEventListener('experiment', highlightForExperiment);
@@ -450,6 +456,21 @@ $('#experiment-import-file').addEventListener('change', (e) => guarded(async () 
   toast(`Imported ${view.experiment.name} as a new experiment`);
 }));
 
+// Experiment mode.
+
+xp = new ExperimentMode({
+  experiments, editor, viewport, player, simulation, whatIf, experimentPanel, toast, guarded, confirmDiff,
+  openLab: (labId) => openLab(labId),
+  restoreTabs: () => {
+    for (const nav of document.querySelectorAll('.tabs')) showTab(nav.dataset.group, nav.querySelector('.tab.active')?.dataset.tab);
+  },
+});
+window.labsim.xp = xp;
+window.labsim.design = xp.design;
+$('#mode-experiment').addEventListener('click', () => xp.setMode('experiment'));
+$('#mode-lab').addEventListener('click', () => xp.setMode('lab'));
+$('#xp-recordings').addEventListener('click', () => recordingLibrary.open());
+
 // Start.
 
 async function start() {
@@ -462,10 +483,16 @@ async function start() {
   await openLab(id);
   await experiments.init();
   const lastExperiment = localStorage.getItem('labsim.lastExperiment');
-  const pick = experiments.list.find((s) => s.id === lastExperiment)
-    || experiments.list.find((s) => s.lab_id === editor.lab.id) || experiments.list[0];
+  let pick = experiments.list.find((s) => s.id === lastExperiment);
+  // First visit: an experiment that is ready to run, if there is one.
+  for (const s of pick ? [] : experiments.list.slice(0, 10)) {
+    const view = await experimentApi.get(s.id).catch(() => null);
+    if (view && !view.validation.issues.some((i) => i.severity === 'error')) { pick = s; break; }
+  }
+  pick ||= experiments.list.find((s) => s.lab_id === editor.lab.id) || experiments.list[0];
   await experiments.load(pick?.id || null);
   await assistant.init().catch((e) => console.warn('assistant status unavailable', e));
+  xp.setMode(localStorage.getItem('labsim.mode') === 'lab' ? 'lab' : 'experiment');
   document.body.classList.add('ready');
 }
 

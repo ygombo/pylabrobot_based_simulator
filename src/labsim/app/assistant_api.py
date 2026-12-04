@@ -20,6 +20,13 @@ class ProposeRequest(BaseModel):
   prompt: str = Field(min_length=1, max_length=4000)
   experiment_id: Optional[str] = None
   lab_id: Optional[str] = None
+  thread_id: Optional[str] = Field(default=None, pattern=r"^thr_[0-9a-z]{6,32}$",
+                                   description="The conversation on the Design page")
+
+
+class ApplyRequest(BaseModel):
+  run: bool = Field(default=False, description="Also store the planner's best schedule and start a simulation")
+  speed: Optional[float] = Field(default=None, description="Simulated seconds per wall second; null = as fast as possible")
 
 
 def make_assistant(twin: TwinStore, experiments: ExperimentStore, root, backend: Optional[Backend] = None) -> Assistant:
@@ -40,7 +47,7 @@ def make_assistant(twin: TwinStore, experiments: ExperimentStore, root, backend:
     return Assistant(None, twin, experiments, proposals, f"could not start: {e}")
 
 
-def build_router(assistant: Assistant, twin: TwinStore, experiments: ExperimentStore) -> APIRouter:
+def build_router(assistant: Assistant, twin: TwinStore, experiments: ExperimentStore, runs: Any = None) -> APIRouter:
   router = APIRouter(prefix="/api/assistant")
 
   @router.get("/status")
@@ -58,26 +65,63 @@ def build_router(assistant: Assistant, twin: TwinStore, experiments: ExperimentS
     if not assistant.enabled:
       raise HTTPException(503, f"The assistant is off: {assistant.disabled_reason}")
     try:
-      return assistant.propose(request.prompt, request.experiment_id, request.lab_id)
+      return assistant.propose(request.prompt, request.experiment_id, request.lab_id, request.thread_id)
     except BackendError as e:
       raise HTTPException(502, str(e)) from None
     except ProposalProblem as e:
       raise HTTPException(422, str(e)) from None
 
   @router.get("/proposals", response_model=List[Proposal])
-  def list_proposals(experiment_id: Optional[str] = None) -> List[Proposal]:
-    return assistant.proposals.list(experiment_id)
+  def list_proposals(experiment_id: Optional[str] = None, thread_id: Optional[str] = None) -> List[Proposal]:
+    return assistant.proposals.list(experiment_id, thread_id=thread_id)
 
   @router.get("/proposals/{proposal_id}", response_model=Proposal)
   def get_proposal(proposal_id: str) -> Proposal:
     return assistant.proposals.get(proposal_id)
 
   @router.post("/proposals/{proposal_id}/apply")
-  def apply(proposal_id: str) -> Dict[str, Any]:
+  def apply(proposal_id: str, request: Optional[ApplyRequest] = None) -> Dict[str, Any]:
     proposal, experiment = assistant.apply(proposal_id)
+    run_info, run_error = None, None
+    if request is not None and request.run and proposal.kind != "scenario":
+      experiment, run_info, run_error = _schedule_and_run(experiment, request.speed)
+      if run_info is not None:
+        proposal.run_id = run_info["id"]
+        assistant.proposals.save(proposal)
     return {"proposal": proposal.model_dump(mode="json"), "scenario_id": proposal.applied_scenario_id,
             "experiment": experiment.model_dump(mode="json"),
-            "validation": service.validate(experiment, twin).model_dump(mode="json")}
+            "validation": service.validate(experiment, twin).model_dump(mode="json"),
+            "run": run_info, "run_error": run_error}
+
+  def _schedule_and_run(experiment, speed):
+    """Build & run: the planner's recommended schedule is stored (as the Schedule step's "Store"
+    does), then the run starts as the Run step's Start button does. A refusal does not undo
+    the experiment; the message says what to fix."""
+    from labsim.app.runs_api import RunRefused, start_experiment_run
+    from labsim.ir import Source
+    from labsim.planning import compare
+    if runs is None:
+      return experiment, None, "simulation runs are not available here"
+    report = service.validate(experiment, twin)
+    if not report.ok:
+      errors = sum(1 for i in report.issues if i.severity.value == "error")
+      return experiment, None, f"the experiment has {errors} validation error(s); fix them in the Protocol step, then run it"
+    layout, definitions = service.lab_for(experiment, twin)
+    try:
+      comparison = compare(experiment, layout, definitions)
+    except ValueError as e:
+      return experiment, None, f"it cannot be planned: {e}"
+    best = comparison.plans[comparison.recommended]
+    if not best.complete:
+      return experiment, None, "the planner could not schedule every step"
+    change = {"type": "set_schedule", "schedule": best.to_schedule().model_dump(mode="json")}
+    experiment, _, _ = service.commit_changes(experiments, experiment.id, experiment.version, [change],
+                                              Source.USER, twin, history_source="planner")
+    try:
+      run = start_experiment_run(runs, twin, experiment, best.objective, best.allocation, speed=speed)
+    except RunRefused as e:
+      return experiment, None, str(e)
+    return experiment, run.info.model_dump(mode="json"), None
 
   @router.post("/proposals/{proposal_id}/reject", response_model=Proposal)
   def reject(proposal_id: str) -> Proposal:

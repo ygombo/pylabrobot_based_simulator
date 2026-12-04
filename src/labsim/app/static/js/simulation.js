@@ -13,6 +13,9 @@ import { PLAYBACK_SPEEDS } from './player.js';
 import { PlaybackTimeline, RecordingSource, parseClock, recordedLayout } from './playback.js';
 import { recordingsApi } from './recordings.js';
 import { renderGantt } from './schedule.js';
+import { ResultsView, duration, operationsOf, plateHeatmap, plateHistories } from './results.js';
+
+export { plateHeatmap };
 
 const SPEEDS = [[1, '1×'], [10, '10×'], [100, '100×'], [1000, '1000×'], [null, 'as fast as possible']];
 const PLAYBACK = PLAYBACK_SPEEDS.map((v) => [v, `${v}×`]);
@@ -76,6 +79,15 @@ function describeRecovery(d) {
   }
 }
 
+const ICONS = { error: '✕', warn: '⚠', ok: '✓', info: '·', data: '▦' };
+function severity(e) {
+  if (['operation.failed', 'instrument.failed', 'resource.exhausted', 'run.failed', 'run.stopped'].includes(e.type)) return 'error';
+  if (['operation.attempt_failed', 'operation.delayed', 'resource.shortage', 'recovery', 'warning', 'operation.skipped'].includes(e.type)) return 'warn';
+  if (['operation.completed', 'run.completed', 'instrument.recovered', 'resource.replenished'].includes(e.type)) return e.type === 'run.completed' && !e.data.ok ? 'warn' : 'ok';
+  if (e.type === 'measurement') return 'data';
+  return 'info';
+}
+
 export class SimulationView {
   constructor(root, experiments, editor, viewport, player, { toast, guarded, onOpenLab, onLibrary }) {
     this.root = root;
@@ -103,6 +115,10 @@ export class SimulationView {
       onSelect: (sel) => this.select(sel),
     });
     this.timeline.onZoom = () => this.render();
+    this.resultsView = new ResultsView();
+    this.tab = 'schedule'; // Run page tabs: schedule | plates | events | results | runs
+    this.tabRun = null; // the run the Results tab was opened for when it finished
+    this.logFilter = 'key'; // key | all | commands
     experiments.addEventListener('experiment', () => this.onExperiment());
     editor.addEventListener('lab', () => this.onFrame(true));
     player.addEventListener('frame', () => this.onFrame());
@@ -154,7 +170,7 @@ export class SimulationView {
   }
 
   updateFailureButton() {
-    const button = this.root.querySelector('.sim-failures-btn');
+    const button = this.find('.sim-failures-btn');
     if (!button || !this.failureEditor) return;
     const n = this.failureEditor.count();
     button.textContent = n ? `⚡ Failures (${n})` : 'Failures…';
@@ -195,7 +211,8 @@ export class SimulationView {
     return Object.fromEntries(x.resources.filter((r) => ['plate', 'tip_rack', 'reservoir'].includes(r.kind)).map((r, order) => {
       const g = groupOf[r.id];
       const color = r.kind === 'plate' && g ? GROUP_COLORS[groups.indexOf(g) % GROUP_COLORS.length] : KIND_COLORS[r.kind];
-      return [r.id, { kind: r.kind, color, order, label: r.id }];
+      // Tracked: a plate a protocol job works on (the 3D view labels it and the Plates tab follows it).
+      return [r.id, { kind: r.kind, color, order, label: r.id, tracked: r.kind === 'plate' && !!g, name: r.name || r.id }];
     }));
   }
 
@@ -211,15 +228,16 @@ export class SimulationView {
       this.viewport.setSimFrame({
         state, moves: p.moves(), labware: this.labwareInfo(),
         describe: (op) => this.operation(op)?.description || op || '',
+        colorOf: (op) => (this.operation(op)?.group ? this.groupColor(this.operation(op).group) : null),
       });
     } else {
       this.viewport.clearSim();
     }
     this.renderHud(state);
-    const cursor = this.root.querySelector('#sim-time');
+    const cursor = this.find('#sim-time');
     if (cursor) {
       cursor.value = String(p.t);
-      this.root.querySelector('#sim-time-label').textContent = clock(p.t);
+      this.find('#sim-time-label').textContent = clock(p.t);
     }
     if (this.playback) {
       this.timeline.setCursor(p.t);
@@ -442,7 +460,7 @@ export class SimulationView {
   }
 
   async save() {
-    const use = this.root.querySelector('#sim-use-durations')?.checked;
+    const use = this.find('#sim-use-durations')?.checked;
     await this.handlers.guarded(async () => {
       const saved = await request('POST', `/api/runs/${this.run.id}/save`, { use_measured_durations: !!use });
       this.run.saved_version = saved.experiment.version;
@@ -460,37 +478,132 @@ export class SimulationView {
     if (inst && this.labShown()) this.viewport.focus(inst);
   }
 
+  // The Run page of the Experiment mode lays the view out in slots: { top, side } beside this.root
+  // (controls and status above the 3D view, what is happening now beside it, the rest below).
+  // Without slots everything stacks in this.root (the Simulation tab of the Lab mode).
+  setSlots(slots) {
+    if (this.slots) for (const el of Object.values(this.slots)) el.replaceChildren();
+    this.slots = slots;
+    this.pb = null;
+    this.hud.classList.toggle('in-page', !!slots);
+    this.render();
+  }
+
+  find(selector) {
+    return this.root.querySelector(selector) || this.slots?.top.querySelector(selector) || null;
+  }
+
   render() {
     if (this.scrubbing) return; // never rebuild the slider under the user's pointer
     this.lastRender = performance.now();
-    if (this.playback) return this.renderPlayback();
+    if (this.playback) {
+      if (this.slots) {
+        this.slots.top.replaceChildren();
+        this.slots.side.replaceChildren(h('p', { class: 'hint' }, 'Playing back a recording: the controls are below the 3D view.'));
+      }
+      return this.renderPlayback();
+    }
     const x = this.experiments.experiment;
-    if (!x) return this.root.replaceChildren(h('p', { class: 'hint' }, 'No experiment loaded.'));
+    if (!x) {
+      if (this.slots) { this.slots.top.replaceChildren(); this.slots.side.replaceChildren(); }
+      return this.root.replaceChildren(h('p', { class: 'hint' }, 'No experiment loaded.'));
+    }
     const p = this.player;
     const s = p.state();
     const latest = p.latest;
     const live = p.live && ['running', 'paused', 'idle'].includes(latest.status);
     const finished = this.run && !p.live;
-    const objectives = this.experiments.objectives || {};
+    const hasRun = this.run && p.events.length > 0;
 
-    const controls = h('div', { class: 'sim-controls' },
-      h('label', {}, 'Objective ', h('select', { disabled: live, onchange: (e) => { this.objective = e.target.value; } },
-        Object.keys(objectives).map((o) => h('option', { value: o, selected: o === this.defaultObjective(), title: objectives[o] }, OBJECTIVE_LABELS[o] || o)))),
-      h('label', {}, 'Speed ', h('select', {
-        onchange: (e) => { this.speed = e.target.value === '' ? null : Number(e.target.value); if (live) this.control('speed', this.speed); },
-      }, SPEEDS.map(([v, label]) => h('option', { value: v ?? '', selected: v === this.speed }, label)))),
-      h('button', { class: `btn sim-failures-btn ${this.failureEditor?.count() ? 'active' : ''}`, title: 'Inject failures into the run and choose how it recovers (simulation only)',
-        onclick: () => { this.showFailures = !this.showFailures; this.render(); } },
-        this.failureEditor?.count() ? `⚡ Failures (${this.failureEditor.count()})` : 'Failures…'),
-      h('button', { class: 'btn primary', disabled: live, onclick: () => this.start() }, finished ? 'Run again' : 'Start'),
+    let failurePanel = null;
+    if (this.showFailures) {
+      const editor = this.failures();
+      editor.el.inert = live;
+      failurePanel = h('div', { class: 'sim-failures' }, editor.el);
+    }
+    const warnings = latest.warnings.length > 0 && h('div', { class: 'notice' }, latest.warnings.join(' · '));
+    const parts = (...nodes) => nodes.flat().filter((n) => n instanceof Node);
+
+    if (this.slots) {
+      this.slots.top.replaceChildren(...parts(this.controls(live, finished), this.statusBar(s, live, true), hasRun && this.slider(live)));
+      this.slots.side.replaceChildren(...parts(hasRun ? this.statusBoard(s) : this.readyCard(x)));
+      // A run that has just finished opens on its results (once: the user may move on).
+      if (finished && hasRun && this.tabRun !== this.run.id) { this.tabRun = this.run.id; this.tab = 'results'; }
+      const reads = p.latest.measurements.length;
+      const tabs = [
+        ['schedule', hasRun ? 'Timeline' : 'Planned schedule'],
+        hasRun && ['plates', 'Plates'],
+        hasRun && ['events', 'Events'],
+        hasRun && ['results', finished ? 'Results' : `Results${reads ? ` (${reads} read${reads > 1 ? 's' : ''} so far)` : ''}`],
+        ['runs', `Earlier runs (${this.runs.length})`],
+      ].filter(Boolean);
+      if (!tabs.some(([id]) => id === this.tab)) this.tab = 'schedule';
+      const body = {
+        schedule: () => (hasRun ? this.asRunGantt(s) : this.plannedGantt()),
+        plates: () => this.platesTab(s),
+        events: () => this.eventsTab(),
+        results: () => this.resultsTab(s, finished),
+        runs: () => this.historyCol(),
+      }[this.tab]();
+      this.root.replaceChildren(...parts(failurePanel, warnings,
+        h('nav', { class: 'run-tabs' }, tabs.map(([id, label]) => h('button', {
+          class: `run-tab ${this.tab === id ? 'active' : ''}`, 'data-tab': id, onclick: () => { this.tab = id; this.render(); },
+        }, label))),
+        h('div', { class: `run-tab-body tab-${this.tab}` }, body)));
+      return;
+    }
+    this.root.replaceChildren(...parts(this.controls(live, finished), failurePanel, this.statusBar(s, live, false),
+      hasRun && this.slider(live), warnings, finished && this.results(), hasRun && this.asRunGantt(s),
+      h('div', { class: 'sim-grid' }, this.instrumentsCol(s), this.logCol(), this.historyCol())));
+  }
+
+  controls(live, finished) {
+    const latest = this.player.latest;
+    const objectives = this.experiments.objectives || {};
+    const errors = (this.experiments.validation?.issues || []).filter((i) => i.severity === 'error');
+    const blocked = errors.length > 0 && `Fix the experiment's ${errors.length} validation error${errors.length > 1 ? 's' : ''} first: ${errors[0].message}`;
+    return h('div', { class: 'sim-controls' },
+      h('button', { class: 'btn primary sim-start', disabled: live || !!blocked, title: blocked || '', onclick: () => this.start() }, finished ? '▶ Run again' : '▶ Start run'),
       latest.status === 'paused'
         ? h('button', { class: 'btn', onclick: () => this.control('resume') }, 'Resume')
         : h('button', { class: 'btn', disabled: !live || latest.status !== 'running', onclick: () => this.control('pause') }, 'Pause'),
       h('button', { class: 'btn', disabled: !live, title: 'Advance to the next moment something happens, then pause', onclick: () => this.control('step') }, 'Step'),
       h('button', { class: 'btn danger', disabled: !live, onclick: () => this.control('stop') }, 'Stop'),
-      this.run && !live && h('button', { class: 'btn subtle', onclick: () => { this.reset(); this.render(); } }, 'Clear'));
+      h('span', { class: 'sep' }),
+      h('label', { title: 'How the scheduler orders the steps (see the Schedule step)' }, 'Schedule ', h('select', { disabled: live, onchange: (e) => { this.objective = e.target.value; } },
+        Object.keys(objectives).map((o) => h('option', { value: o, selected: o === this.defaultObjective(), title: objectives[o] }, OBJECTIVE_LABELS[o] || o)))),
+      h('label', { title: 'How fast simulated time runs compared with real time' }, 'Speed ', h('select', {
+        onchange: (e) => { this.speed = e.target.value === '' ? null : Number(e.target.value); if (live) this.control('speed', this.speed); },
+      }, SPEEDS.map(([v, label]) => h('option', { value: v ?? '', selected: v === this.speed }, label)))),
+      h('button', { class: `btn sim-failures-btn ${this.failureEditor?.count() ? 'active' : ''}`, title: 'Inject failures into the run and choose how it recovers (simulation only)',
+        onclick: () => { this.showFailures = !this.showFailures; this.render(); } },
+        this.failureEditor?.count() ? `⚡ Failures (${this.failureEditor.count()})` : 'Failures…'),
+      this.run && !live && h('button', { class: 'btn subtle', onclick: () => { this.reset(); this.render(); } }, 'Clear'),
+      blocked && !live && h('span', { class: 'sim-blocked', title: errors.map((i) => i.message).join('\n') }, `Cannot start: ${errors.length} validation error${errors.length > 1 ? 's' : ''} (see the protocol)`));
+  }
 
-    const timeline = this.run && p.events.length > 0 && h('div', { class: 'sim-timeline' },
+  statusBar(s, live, large) {
+    const p = this.player;
+    const latest = p.latest;
+    const ops = Object.values(s.operations);
+    const done = ops.filter((o) => ['done', 'failed', 'skipped'].includes(o.status)).length;
+    return h('div', { class: `sim-status ${large ? 'large' : ''}` },
+      h('span', { class: `sim-badge ${latest.status}` }, this.run ? latest.status : 'ready'),
+      h('span', { class: 'sim-clock', title: 'Simulated time shown' }, clock(p.t)),
+      latest.planned != null && h('span', { class: 'muted' }, `of ${clock(latest.planned)} planned`),
+      h('div', { class: 'sim-progress', title: `${done} of ${ops.length} steps` }, h('div', { style: `width:${ops.length ? Math.round((done / ops.length) * 100) : 0}%` })),
+      h('span', {}, this.run ? `${done} of ${ops.length} steps done` : ''),
+      latest.makespan != null && h('strong', {}, `finished in ${clock(latest.makespan)}`),
+      live && h('span', { class: 'rec' }, h('span', { class: 'rec-dot' }, '●'), ' recording'),
+      this.run?.recording_id && !live && h('span', { class: 'rec-links' },
+        h('button', { class: 'link-btn', onclick: () => this.openRecording(this.run.recording_id) }, 'play back'),
+        h('a', { class: 'link-btn', href: recordingsApi.downloadUrl(this.run.recording_id), download: '' }, 'export .labrec'),
+        h('button', { class: 'link-btn', onclick: () => this.handlers.onLibrary?.() }, 'library')));
+  }
+
+  slider(live) {
+    const p = this.player;
+    return h('div', { class: 'sim-timeline' },
       !live && h('button', { class: 'icon-btn', title: p.playing ? 'Pause playback' : 'Play back', onclick: () => { p.playing ? p.pause() : p.play(); this.render(); } }, p.playing ? '❚❚' : '▶'),
       !live && h('select', { title: 'Playback speed', onchange: (e) => { p.playSpeed = Number(e.target.value); } },
         PLAYBACK.map(([v, label]) => h('option', { value: v, selected: v === p.playSpeed }, label))),
@@ -500,41 +613,236 @@ export class SimulationView {
         oninput: (e) => { p.pause(); p.setTime(Number(e.target.value)); } }),
       h('span', { id: 'sim-time-label', class: 'mono' }, clock(p.t)),
       live && !p.follow && h('button', { class: 'btn', onclick: () => { p.follow = true; p.loop(); } }, 'Live'));
+  }
 
-    const ops = Object.values(s.operations);
-    const done = ops.filter((o) => ['done', 'failed', 'skipped'].includes(o.status)).length;
-    const status = h('div', { class: 'sim-status' },
-      h('span', { class: `sim-badge ${latest.status}` }, latest.status),
-      h('span', { class: 'sim-clock', title: 'Simulated time shown' }, clock(p.t)),
-      h('div', { class: 'sim-progress', title: `${done} of ${ops.length} operations` }, h('div', { style: `width:${ops.length ? Math.round((done / ops.length) * 100) : 0}%` })),
-      h('span', {}, `${done}/${ops.length} operations · ${latest.events} events`),
-      latest.planned != null && h('span', { class: 'muted' }, `planned ${clock(latest.planned)}`),
-      latest.makespan != null && h('strong', {}, `simulated ${clock(latest.makespan)}`),
-      live && h('span', { class: 'rec' }, h('span', { class: 'rec-dot' }, '●'), ' recording'),
-      this.run?.recording_id && !live && h('span', { class: 'rec-links' },
-        `recording ${this.run.recording_id}`,
-        h('button', { class: 'link-btn', onclick: () => this.openRecording(this.run.recording_id) }, 'play back'),
-        h('a', { class: 'link-btn', href: recordingsApi.downloadUrl(this.run.recording_id), download: '' }, 'export .labrec'),
-        h('button', { class: 'link-btn', onclick: () => this.handlers.onLibrary?.() }, 'library')));
+  // Before a run: what will happen, from the plan.
+  readyCard(x) {
+    const plan = this.experiments.plan();
+    const objective = this.defaultObjective();
+    const errors = (this.experiments.validation?.issues || []).filter((i) => i.severity === 'error');
+    return h('div', { class: 'now-card' },
+      h('div', { class: 'section-title' }, 'Ready to run'),
+      h('div', { class: 'now-big' }, plan?.complete ? clock(plan.metrics.makespan_s) : '—', h('small', {}, ' planned')),
+      h('div', { class: 'kv' }, h('span', {}, 'Steps'), h('span', {}, String(x.operations.length))),
+      h('div', { class: 'kv' }, h('span', {}, 'Schedule'), h('span', {}, OBJECTIVE_LABELS[objective] || objective)),
+      plan && h('div', { class: 'kv' }, h('span', {}, 'Busiest'), h('span', {}, plan.lanes.find((l) => l.instance === plan.metrics.bottleneck)?.name || plan.metrics.bottleneck || '—')),
+      errors.length > 0 && h('div', { class: 'notice' }, `${errors.length} validation error(s): see the Protocol step.`),
+      h('p', { class: 'hint' }, 'Press Start run. The 3D view shows plates moving between instruments; the timeline below fills in as steps run.'));
+  }
 
-    const instruments = h('div', { class: 'sim-col' },
+  // During and after a run: the steps running at the time shown, and what comes next.
+  nowCard(s) {
+    const p = this.player;
+    const name = (id) => s.instruments[id]?.name || id;
+    const running = Object.entries(s.operations).filter(([, o]) => ['running', 'delayed', 'retrying'].includes(o.status));
+    const plan = this.experiments.plan();
+    const order = new Map((plan?.operations || []).map((o) => [o.operation_id, o.start_s]));
+    const next = Object.entries(s.operations).filter(([, o]) => o.status === 'pending')
+      .sort(([a], [b]) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity)).slice(0, 3);
+    const failed = Object.entries(s.operations).filter(([, o]) => o.status === 'failed');
+    const step = ([id, o]) => {
+      const op = this.operation(id);
+      const est = op?.estimated_duration_s || 0;
+      const elapsed = Math.max(0, p.t - (o.start ?? p.t));
+      const frac = est ? Math.min(1, elapsed / est) : 0;
+      return h('li', { class: `now-step ${o.status}`, onclick: () => this.focusOperation(id), title: id },
+        h('div', { class: 'now-step-head' }, h('span', { class: 'swatch', style: `background:${this.groupColor(op?.group)}` }),
+          h('strong', {}, op?.description || id), h('small', {}, (o.instruments || []).map(name).join(', '))),
+        est > 0 && h('div', { class: 'now-bar' }, h('div', { style: `width:${Math.round(frac * 100)}%` })),
+        h('small', { class: 'muted' }, o.status === 'retrying' ? `attempt failed: ${o.error || ''}` : est ? `${clock(elapsed)} of ≈${clock(est)}` : clock(elapsed)));
+    };
+    const status = s.status;
+    return h('div', { class: 'now-card' },
+      h('div', { class: 'section-title' }, `Now · ${clock(p.t)}`),
+      running.length ? h('ul', { class: 'now-list' }, running.map(step))
+        : h('p', { class: 'hint' }, status === 'completed' ? 'The run is complete.' : ['stopped', 'failed'].includes(status) ? `The run ${status}.` : 'Nothing running at this moment (moving plates or waiting).'),
+      failed.length > 0 && h('div', { class: 'text-error' }, `Failed: ${failed.map(([id]) => this.operation(id)?.description || id).join(', ')}`),
+      next.length > 0 && h('div', {}, h('div', { class: 'section-title' }, 'Next'),
+        h('ul', { class: 'next-list' }, next.map(([id]) => h('li', { onclick: () => this.focusOperation(id) },
+          h('span', { class: 'swatch', style: `background:${this.groupColor(this.operation(id)?.group)}` }), this.operation(id)?.description || id,
+          order.has(id) && h('small', { class: 'muted' }, ` planned ${clock(order.get(id))}`))))));
+  }
+
+  // Run page, side: one tile per instrument (what it is doing, the plates on it), then what comes next.
+  statusBoard(s) {
+    const p = this.player;
+    const info = this.labwareInfo();
+    const plan = this.experiments.plan();
+    const order = new Map((plan?.operations || []).map((o) => [o.operation_id, o.start_s]));
+    const running = Object.entries(s.operations).filter(([, o]) => ['running', 'delayed', 'retrying'].includes(o.status));
+    const instruments = Object.entries(s.instruments).filter(([, i]) => i.kind !== 'virtual');
+    const physical = new Set(instruments.map(([id]) => id));
+    const stepLine = ([id, o]) => {
+      const op = this.operation(id);
+      const est = op?.estimated_duration_s || 0;
+      const elapsed = Math.max(0, p.t - (o.start ?? p.t));
+      const frac = est ? Math.min(1, elapsed / est) : 0;
+      return h('div', { class: `now-step ${o.status}`, title: id, onclick: (e) => { e.stopPropagation(); this.focusOperation(id); } },
+        h('div', { class: 'now-step-head' }, h('span', { class: 'swatch', style: `background:${this.groupColor(op?.group)}` }),
+          h('span', {}, op?.description || id), op?.group && h('small', {}, op.group)),
+        est > 0 && h('div', { class: 'now-bar' }, h('div', { style: `width:${Math.round(frac * 100)}%;background:${this.groupColor(op?.group)}` })),
+        h('small', { class: 'muted' }, o.status === 'retrying' ? `attempt failed: ${o.error || ''}` : est ? `${clock(elapsed)} of ≈${clock(est)}` : clock(elapsed)));
+    };
+    const plateChip = (lw, suffix = '') => h('span', { class: 'plate-chip' }, h('span', { class: 'swatch', style: `background:${info[lw]?.color}` }), lw + suffix);
+    const tiles = instruments.map(([id, i]) => {
+      const mine = running.filter(([, o]) => (o.instruments || []).includes(id));
+      const held = Object.entries(s.labware).filter(([lw, w]) => w === id && info[lw]?.tracked && !s.moving[lw]).map(([lw]) => lw);
+      const arriving = Object.entries(s.moving).filter(([lw, m]) => m.to === id && info[lw]?.tracked).map(([lw]) => lw);
+      const state = i.state === 'down' ? 'down' : mine.length || i.state === 'busy' ? 'busy' : held.length ? 'holding' : 'idle';
+      const chip = { down: 'Down', busy: 'Working', holding: 'Holding', idle: 'Idle' }[state];
+      return h('div', { class: `sim-inst tile ${state}`, 'data-instrument': id, title: 'Click to show it in 3D', onclick: () => this.labShown() && this.viewport.focus(id) },
+        h('div', { class: 'tile-head' }, h('span', { class: 'dot' }, '●'), h('strong', {}, i.name), h('span', { class: `chip ${state}` }, chip)),
+        state === 'down' && h('small', { class: 'text-error' }, `DOWN: ${i.fault || 'out of service'}`),
+        mine.map(stepLine),
+        (held.length > 0 || arriving.length > 0) && h('div', { class: 'tile-plates' }, held.map((lw) => plateChip(lw)), arriving.map((lw) => plateChip(lw, ' (arriving)'))));
+    });
+    const elsewhere = running.filter(([, o]) => !(o.instruments || []).some((iid) => physical.has(iid)));
+    const next = Object.entries(s.operations).filter(([, o]) => o.status === 'pending')
+      .sort(([a], [b]) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity)).slice(0, 4);
+    const failed = Object.entries(s.operations).filter(([, o]) => o.status === 'failed');
+    return h('div', { class: 'now-card board' },
+      h('div', { class: 'section-title' }, `Instruments · ${clock(p.t)}`),
+      tiles,
+      elsewhere.length > 0 && h('div', { class: 'sim-inst tile busy' }, h('div', { class: 'tile-head' }, h('strong', {}, 'Other steps')), elsewhere.map(stepLine)),
+      failed.length > 0 && h('div', { class: 'text-error' }, `Failed: ${failed.map(([id]) => this.operation(id)?.description || id).join(', ')}`),
+      next.length > 0 && h('div', {}, h('div', { class: 'section-title' }, 'Up next'),
+        h('ul', { class: 'next-list' }, next.map(([id]) => h('li', { onclick: () => this.focusOperation(id) },
+          h('span', { class: 'swatch', style: `background:${this.groupColor(this.operation(id)?.group)}` }), this.operation(id)?.description || id,
+          h('small', { class: 'muted' }, ` ${this.operation(id)?.group || ''}${order.has(id) ? ` · planned ${clock(order.get(id))}` : ''}`))))),
+      s.status === 'completed' && h('p', { class: 'hint' }, `The run is complete (${clock(s.makespan)}). See the Results tab below.`));
+  }
+
+  // Run page, Plates tab: where every plate is and what is happening to it, at the time shown.
+  platesTab(s) {
+    const p = this.player;
+    const x = this.experiment();
+    const info = this.labwareInfo();
+    const plates = Object.keys(info).filter((id) => info[id].tracked);
+    if (!plates.length) return h('p', { class: 'hint' }, 'This protocol tracks no plates.');
+    const events = p.events.filter((e) => e.t <= p.t + 1e-9);
+    const hist = plateHistories(events, x, plates);
+    const plan = this.experiments.plan();
+    const order = new Map((plan?.operations || []).map((o) => [o.operation_id, o.start_s]));
+    const name = (id) => s.instruments[id]?.name || id || 'off deck';
+    const rows = plates.map((plate) => {
+      const ops = operationsOf(x, plate);
+      const done = ops.filter((op) => ['done', 'failed', 'skipped'].includes(s.operations[op.id]?.status)).length;
+      const runningOp = ops.find((op) => ['running', 'delayed', 'retrying'].includes(s.operations[op.id]?.status));
+      const moving = s.moving[plate];
+      const next = ops.filter((op) => (s.operations[op.id]?.status || 'pending') === 'pending')
+        .sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity))[0];
+      const last = hist[plate].rows.filter((r) => r.end != null).pop();
+      const status = done === ops.length ? 'done' : moving ? 'moving' : runningOp ? 'processing' : done === 0 && !last ? 'queued' : 'waiting';
+      const label = { done: 'Done', moving: 'Moving', processing: 'In process', queued: 'Queued', waiting: 'Waiting' }[status];
+      const waitingNow = status === 'waiting' && last ? p.t - last.end : status === 'queued' ? p.t : 0;
+      return h('tr', { class: `plate-row ${status}`, 'data-plate': plate, onclick: () => this.labShown() && s.labware[plate] && this.viewport.focus(s.labware[plate]) },
+        h('td', {}, h('span', { class: 'swatch', style: `background:${info[plate].color}` }), h('strong', {}, ` ${plate}`), h('small', { class: 'muted' }, ` ${info[plate].name !== plate ? info[plate].name : ''}`)),
+        h('td', {}, h('span', { class: `chip ${status}` }, label)),
+        h('td', {}, moving ? `${name(moving.from)} → ${name(moving.to)}` : name(s.labware[plate])),
+        h('td', {}, runningOp ? runningOp.description : moving ? (this.operation(moving.op)?.description || 'Moving') : status === 'done' ? '—' : h('span', { class: 'muted' }, `waiting ${duration(waitingNow)}`)),
+        h('td', {}, h('div', { class: 'plate-progress', title: `${done} of ${ops.length} steps` },
+          h('div', { class: 'now-bar' }, h('div', { style: `width:${ops.length ? Math.round((done / ops.length) * 100) : 0}%;background:${info[plate].color}` })),
+          h('small', { class: 'mono' }, `${done}/${ops.length}`))),
+        h('td', {}, next ? next.description : '—', next && order.has(next.id) ? h('small', { class: 'muted' }, ` planned ${clock(order.get(next.id))}`) : ''),
+        h('td', { class: 'r mono' }, duration(hist[plate].waited + (status === 'waiting' || status === 'queued' ? Math.max(0, waitingNow) : 0))));
+    });
+    return h('div', { class: 'plates-tab' },
+      h('table', { class: 'res-table plates' },
+        h('thead', {}, h('tr', {}, ['Plate', 'Status', 'Location', 'Now', 'Progress', 'Next step', 'Waited'].map((t, i) => h('th', { class: i === 6 ? 'r' : '' }, t)))),
+        h('tbody', {}, rows)),
+      h('p', { class: 'hint' }, 'At the time shown (drag the time slider to look back). Waited: time a plate was ready for its next step but the instrument was not. Click a plate to find it in 3D.'));
+  }
+
+  // Run page, Events tab: what happened, in plain words, newest first; problems stand out.
+  eventsTab() {
+    const p = this.player;
+    const KEY = new Set(['run.started', 'run.completed', 'run.stopped', 'run.failed', 'run.paused', 'run.resumed', 'operation.started', 'operation.completed',
+      'operation.failed', 'operation.skipped', 'operation.attempt_failed', 'operation.delayed', 'instrument.failed', 'instrument.recovered',
+      'resource.shortage', 'resource.exhausted', 'resource.replenished', 'recovery', 'measurement', 'warning', 'labware.moved']);
+    const keep = (e) => (this.logFilter === 'commands' ? true : this.logFilter === 'all' ? e.type !== 'instrument.command' : KEY.has(e.type));
+    const upTo = p.events.filter((e) => e.t <= p.t + 1e-9);
+    const shown = upTo.filter(keep).slice(-300).reverse();
+    const alerts = upTo.filter((e) => ['error', 'warn'].includes(severity(e))).length;
+    return h('div', { class: 'events-tab' },
+      h('div', { class: 'events-head' },
+        h('div', { class: 'segmented small' }, [['key', 'Main events'], ['all', 'Everything'], ['commands', '+ firmware commands']].map(([id, label]) => h('button', {
+          class: `seg ${this.logFilter === id ? 'active' : ''}`, onclick: () => { this.logFilter = id; this.render(); },
+        }, label))),
+        h('span', { class: alerts ? 'text-warning' : 'muted' }, alerts ? `⚠ ${alerts} alert${alerts > 1 ? 's' : ''} (failures, delays, recoveries)` : 'no alerts'),
+        h('span', { class: 'muted' }, `${upTo.length} events up to ${clock(p.t)} · click one to jump there`)),
+      h('div', { class: 'event-list' }, shown.map((e) => h('div', { class: `event-row ${severity(e)}`, onclick: () => this.onEventClick(e) },
+        h('span', { class: 'mono' }, clock(e.t)), h('span', { class: 'event-icon' }, ICONS[severity(e)]), h('span', {}, this.friendly(e))))));
+  }
+
+  friendly(e) {
+    const d = e.data;
+    const op = (id) => {
+      const o = this.operation(id);
+      return o ? `${o.group ? `${o.group}: ` : ''}${o.description}` : id;
+    };
+    const inst = (id) => (id ? this.player.latest.instruments[id]?.name || id : 'off deck');
+    switch (e.type) {
+      case 'run.started': return 'Run started';
+      case 'operation.started': return `${op(d.op)} — started on ${(d.instruments || []).map(inst).join(', ') || 'no instrument'}${d.attempt ? ` (attempt ${d.attempt + 1})` : ''}`;
+      case 'operation.completed': return `${op(d.op)} — done in ${duration(d.duration_s)}`;
+      case 'operation.failed': return `${op(d.op)} — FAILED: ${d.error}`;
+      case 'operation.skipped': return `${op(d.op)} — skipped: ${d.reason}`;
+      case 'operation.attempt_failed': return `${op(d.op)} — attempt ${d.attempt} failed: ${d.error}`;
+      case 'labware.moving': return `${d.labware} leaving ${inst(d.from)} for ${inst(d.to)}`;
+      case 'labware.moved': return `${d.labware} now at ${inst(d.to)}${d.how === 'interrupted' ? ' (move interrupted)' : ''}`;
+      case 'instrument.state': return `${inst(d.instance)} ${d.state === 'busy' ? 'working' : d.state}${d.op ? `: ${op(d.op)}` : ''}`;
+      case 'instrument.command': return `${inst(d.instance)} ⟵ ${d.command.slice(0, 90)}`;
+      case 'instrument.failed': return `${inst(d.instance)} DOWN: ${d.reason}${d.until_s != null ? ` (back at ${clock(d.until_s)})` : ' (for the rest of the run)'}`;
+      case 'instrument.recovered': return `${inst(d.instance)} back in service`;
+      case 'measurement': return `${d.labware} read: ${d.mode}${d.wavelength_nm ? ` ${d.wavelength_nm} nm` : ''} (see Results)`;
+      default: return describeEvent(e);
+    }
+  }
+
+  // Run page, Results tab.
+  resultsTab(s, finished) {
+    const p = this.player;
+    const st = finished ? p.latest : s;
+    if (!finished && !st.measurements.length) return h('p', { class: 'hint' }, 'Results appear here as plates are read, and in full when the run ends.');
+    return this.resultsView.render({
+      run: this.run, state: st, events: p.events, experiment: this.experiment(), labware: this.labwareInfo(),
+      instruments: Object.fromEntries(Object.entries(p.latest.instruments).map(([id, i]) => [id, i.name])),
+      onFocusOp: (op) => this.focusOperation(op),
+      extra: finished ? this.resultNotes() : [],
+    });
+  }
+
+  groupColor(group) {
+    const groups = [...new Set((this.experiment()?.operations || []).map((o) => o.group))];
+    return GROUP_COLORS[Math.max(0, groups.indexOf(group)) % GROUP_COLORS.length];
+  }
+
+  instrumentsCol(s) {
+    return h('div', { class: 'sim-col' },
       h('div', { class: 'section-title' }, 'Instruments'),
       Object.entries(s.instruments).map(([id, i]) => h('div', { class: `sim-inst ${i.state}`, onclick: () => this.labShown() && this.viewport.focus(id) },
-        h('span', { class: 'dot' }, '●'), h('span', {}, i.name), h('small', {}, i.state === 'down' ? `DOWN${i.fault ? `: ${i.fault}` : ''}` : i.op || (i.kind === 'virtual' ? 'virtual' : 'idle'), i.commands ? ` · ${i.commands} cmds` : ''))),
-      h('div', { class: 'section-title' }, 'Labware'),
+        h('span', { class: 'dot' }, '●'), h('span', {}, i.name), h('small', {}, i.state === 'down' ? `DOWN${i.fault ? `: ${i.fault}` : ''}` : i.op ? (this.operation(i.op)?.description || i.op) : (i.kind === 'virtual' ? 'virtual' : 'idle'), i.commands ? ` · ${i.commands} cmds` : ''))),
+      h('div', { class: 'section-title' }, 'Plates'),
       Object.entries(s.labware).filter(([id]) => this.labwareInfo()[id]?.kind === 'plate').map(([id, where]) =>
-        h('div', { class: 'sim-lw' }, h('span', {}, id), h('small', {}, s.moving[id] ? `moving to ${s.instruments[s.moving[id].to]?.name || s.moving[id].to}` : s.instruments[where]?.name || where || 'off deck'))));
+        h('div', { class: 'sim-lw' }, h('span', { class: 'swatch', style: `background:${this.labwareInfo()[id].color}` }), h('span', {}, id),
+          h('small', {}, s.moving[id] ? `moving to ${s.instruments[s.moving[id].to]?.name || s.moving[id].to}` : s.instruments[where]?.name || where || 'off deck'))));
+  }
 
+  logCol() {
+    const p = this.player;
     const shown = p.events.filter((e) => e.t <= p.t + 1e-9 && (this.showCommands || e.type !== 'instrument.command'));
-    const log = h('div', { class: 'sim-col wide' },
-      h('div', { class: 'section-title' }, 'Events up to the time shown',
+    return h('div', { class: 'sim-col wide' },
+      h('div', { class: 'section-title' }, 'Event log (newest first)',
         h('label', { class: 'toggle' }, h('input', { type: 'checkbox', checked: this.showCommands, onchange: (e) => { this.showCommands = e.target.checked; this.render(); } }), ' firmware commands')),
       h('div', { class: 'sim-log' }, shown.slice(-150).reverse().map((e) =>
         h('div', { class: `sim-ev ${e.type.replace('.', '-')}`, onclick: () => this.onEventClick(e) },
           h('span', { class: 'mono' }, clock(e.t)), describeEvent(e)))));
+  }
 
-    const history = h('div', { class: 'sim-col' },
-      h('div', { class: 'section-title' }, `Runs of this experiment (${this.runs.length})`),
+  historyCol() {
+    return h('div', { class: 'sim-col' },
+      h('div', { class: 'section-title' }, `Earlier runs (${this.runs.length})`),
+      this.runs.length === 0 && h('p', { class: 'hint' }, 'None yet.'),
       [...this.runs].reverse().slice(0, 8).map((r) => h('div', {
         class: `sim-run ${this.run?.id === r.id ? 'current' : ''}`,
         // A what-if scenario ran in a copy of the lab, so it is shown from its recording (read-only).
@@ -544,18 +852,19 @@ export class SimulationView {
         h('span', {}, `v${r.version} · ${r.scenario_name ? `scenario “${r.scenario_name}”` : OBJECTIVE_LABELS[r.objective] || r.objective}`,
           r.injected?.length ? h('span', { class: 'badge warn', title: r.injected.join('\n') }, `⚡ ${r.injected.length}`) : ''),
         h('small', {}, `${r.status}${r.result?.makespan_s ? ` · ${clock(r.result.makespan_s)}` : ''}${r.saved_version ? ` · saved v${r.saved_version}` : ''}`))));
+  }
 
-    let failurePanel = null;
-    if (this.showFailures) {
-      const editor = this.failures();
-      editor.el.inert = live;
-      failurePanel = h('div', { class: 'sim-failures' }, editor.el);
-    }
-    this.root.replaceChildren(...[controls, failurePanel, status, timeline,
-      latest.warnings.length > 0 && h('div', { class: 'notice' }, latest.warnings.join(' · ')),
-      finished && this.results(),
-      this.run && p.events.length > 0 && this.asRunGantt(s),
-      h('div', { class: 'sim-grid' }, instruments, log, history)].filter((n) => n instanceof Node));
+  // Before the first run: the plan the run will follow.
+  plannedGantt() {
+    const plan = this.experiments.plan();
+    if (!plan) return h('p', { class: 'hint' }, 'No plan: the experiment has validation errors (see the Protocol step).');
+    const groups = [...new Set(this.experiments.experiment.operations.map((o) => o.group))];
+    return h('div', { class: 'sim-gantt' },
+      h('div', { class: 'section-title' }, `Planned schedule · ${OBJECTIVE_LABELS[plan.objective] || plan.objective}`, h('span', { class: 'muted' }, 'the run is drawn here as it happens')),
+      renderGantt(plan, {
+        width: Math.max(400, (this.root.clientWidth || 900) - 30), groupColor: (g) => GROUP_COLORS[Math.max(0, groups.indexOf(g)) % GROUP_COLORS.length],
+        selectedOp: this.experiments.selectedOp, onSelect: (op) => this.experiments.selectOp(op),
+      }));
   }
 
   // Playback layout: header, transport (built once per recording so typing and dragging are
@@ -815,7 +1124,7 @@ export class SimulationView {
       operations, metrics: { makespan_s: end, lower_bound_s: p.latest.planned, plate_wait_s: undefined },
     };
     return h('div', { class: 'sim-gantt' },
-      h('div', { class: 'section-title' }, 'As simulated', h('span', { class: 'muted' }, 'green line: planned end · white line: time shown')),
+      h('div', { class: 'section-title' }, 'As simulated', h('span', { class: 'muted' }, 'green line: planned end · solid line: time shown')),
       renderGantt(plan, {
         width: Math.max(400, (this.root.clientWidth || 900) - 30), groupColor: (g) => GROUP_COLORS[Math.max(0, groups.indexOf(g)) % GROUP_COLORS.length],
         selectedOp: this.experiments.selectedOp, onSelect: (op) => this.focusOperation(op), cursor: p.t, boundLabel: 'Planned end',
@@ -828,11 +1137,7 @@ export class SimulationView {
     const result = this.run?.result || {};
     const failures = Object.entries(result.failures || {});
     const skipped = Object.keys(result.skipped || {}).length;
-    const reads = s.measurements.map((m) => {
-      const columns = m.values[0].map((_, c) => m.values.reduce((sum, row) => sum + row[c], 0) / m.values.length);
-      return h('tr', {}, h('td', {}, m.labware), h('td', {}, `${m.mode}${m.wavelength_nm ? ` ${m.wavelength_nm} nm` : ''}`),
-        h('td', { class: 'mono' }, columns.slice(0, 12).map((v) => v.toFixed(3)).join('  ')));
-    });
+    const reads = s.measurements.map((m) => plateHeatmap(m, this.labwareInfo()[m.labware]?.color));
     const injected = this.run?.injected?.length ? this.run.injected : s.failures || [];
     const recoveries = result.recoveries || [];
     const byAction = recoveries.reduce((m, r) => ({ ...m, [r.action]: (m[r.action] || 0) + 1 }), {});
@@ -847,14 +1152,21 @@ export class SimulationView {
         recoveries.length ? `Recovery: ${recoveries.length} decision(s) (${Object.entries(byAction).map(([a, n]) => `${a} ${n}`).join(', ')})` : '',
         retried.length ? ` · retried ${retried.map(([op, n]) => `${op} ×${n}`).join(', ')}` : '',
         downtime > 0 ? ` · instruments down ${clock(downtime)} in total` : ''),
-      reads.length > 0 ? h('table', { class: 'sim-reads' },
-        h('thead', {}, h('tr', {}, h('th', {}, 'Plate'), h('th', {}, 'Read'), h('th', {}, 'Column means (simulated)'))), h('tbody', {}, reads)) : '',
+      reads.length > 0 ? h('div', {}, h('div', { class: 'section-title' }, `Plate reads (${reads.length})`, h('span', { class: 'badge' }, 'simulated values')),
+        h('div', { class: 'sim-reads' }, reads)) : '',
+      ...this.resultNotes());
+  }
+
+  // Under the results: where they go (saved into the experiment, or why not).
+  resultNotes() {
+    return [
       this.run?.scenario_id ? h('div', { class: 'hint' }, `What-if scenario “${this.run.scenario_name}”: compare it in the What-if tab; its results are not saved into the experiment.`) : '',
       this.run?.injected?.length && !this.run.scenario_id ? h('div', { class: 'hint' }, 'Failures were injected into this run, so its results are not saved into the experiment.') : '',
       this.run?.status === 'completed' && !this.run.saved_version && !this.run.fromRecording && !this.run.scenario_id && !this.run.injected?.length ? h('div', { class: 'button-row tight' },
         h('button', { class: 'btn primary', onclick: () => this.save() }, 'Save results to experiment'),
         h('label', { class: 'toggle', title: 'Replace duration estimates with the simulated durations (edits operations, detaching a template protocol)' },
           h('input', { type: 'checkbox', id: 'sim-use-durations' }), ' use simulated durations for planning')) : '',
-      this.run?.saved_version ? h('div', { class: 'hint' }, `Saved as version ${this.run.saved_version}. Results are marked simulated, never as measurements.`) : '');
+      this.run?.saved_version ? h('div', { class: 'hint' }, `Saved as version ${this.run.saved_version}. Results are marked simulated, never as measurements.`) : '',
+    ].filter((n) => n instanceof Node);
   }
 }

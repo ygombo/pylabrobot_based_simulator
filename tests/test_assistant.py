@@ -27,7 +27,7 @@ SPEC_PROMPT = ("I want to perform a fluorescence assay using two 96-well plates.
 
 
 def output(**kw) -> AssistantOutput:
-  base = dict(intent="answer", reply="ok", new_experiment=None, parameter_updates=[], other_changes=[],
+  base = dict(intent="answer", reply="ok", new_experiment=None, design=None, new_lab=None, parameter_updates=[], other_changes=[],
               missing_information=[], assumptions=[], suggested_objective=None, scenario=None)
   return AssistantOutput.model_validate({**base, **kw})
 

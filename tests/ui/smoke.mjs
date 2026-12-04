@@ -46,9 +46,16 @@ page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 page.on('console', (m) => { if (m.type() === 'error' && !/status of (422|409)/.test(m.text())) errors.push(`console: ${m.text()}`); });
 page.on('dialog', (d) => d.accept());
 
+// The app follows the system theme until the user picks one; the checks start from light.
+await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }]);
 await page.goto(URL, { waitUntil: 'networkidle0' });
 await page.waitForSelector('body.ready', { timeout: 15000 });
 await page.evaluate(() => new Promise((r) => setTimeout(r, 500)));
+// The workspace opens in the Experiment mode; most checks below use the Lab layout mode (the
+// Experiment mode has its own checks at the end).
+const firstMode = await page.evaluate(() => ({ body: document.body.className, step: window.labsim.xp.step,
+  experiment: window.labsim.experiments.experiment?.name, stageHasViewport: !!document.querySelector('.xp-stage #viewport') }));
+await page.evaluate(() => window.labsim.xp.setMode('lab'));
 const settle = (ms = 400) => page.evaluate((t) => new Promise((r) => setTimeout(r, t)), ms);
 
 // Open the absorbance workcell.
@@ -210,7 +217,7 @@ await settle(600);
 const summary = await page.$eval('.issues-summary', (e) => e.textContent);
 check('collision appears in issues panel', summary.includes('error'), summary);
 const edgeColor = await page.evaluate((id) => window.labsim.viewport.objects.get(id).edges.material.color.getHex(), auto.id);
-check('colliding instrument highlighted red', edgeColor === 0xff4d4f, edgeColor.toString(16));
+check('colliding instrument highlighted red', edgeColor === 0xc62828, edgeColor.toString(16));
 await page.screenshot({ path: `${OUT}/04-collision.png` });
 await page.keyboard.down('Control'); await page.keyboard.press('z'); await page.keyboard.up('Control');
 await settle(500);
@@ -542,15 +549,16 @@ await page.evaluate(() => {
   [...document.querySelectorAll('#simulation .sim-controls select')][0].value = 'fifo';
   [...document.querySelectorAll('#simulation .sim-controls select')][0].dispatchEvent(new Event('change'));
 });
-await page.evaluate(() => [...document.querySelectorAll('#simulation button')].find((b) => b.textContent === 'Start')?.click());
+await page.evaluate(() => [...document.querySelectorAll('#simulation button')].find((b) => /Start/.test(b.textContent))?.click());
 await page.waitForFunction(() => window.labsim.player.latest.status === 'completed' && window.labsim.simulation.run?.status === 'completed', { timeout: 60000 });
 await settle(400);
-const sim = await page.evaluate(() => ({ s: window.labsim.player.latest, text: document.querySelector('#simulation').textContent }));
-check('simulation runs to completion with the same time as the example', sim.s.makespan === 1336 && sim.s.ok === true && sim.text.includes('simulated 0:22:16'),
+const sim = await page.evaluate(() => ({ s: window.labsim.player.latest, text: document.querySelector('#simulation').textContent,
+  heatCells: document.querySelectorAll('#simulation .heat-cell').length }));
+check('simulation runs to completion with the same time as the example', sim.s.makespan === 1336 && sim.s.ok === true && sim.text.includes('finished in 0:22:16'),
   `${sim.s.makespan} ${sim.s.ok}`);
 check('no stray text in the simulation panel', !/\bfalse\b|\bnull\b|undefined/.test(sim.text), sim.text.slice(0, 200));
 check('live state shows instruments, labware and reads', Object.keys(sim.s.instruments).length === 3 && sim.s.measurements.length === 2
-  && sim.text.includes('Column means'), sim.text.slice(0, 120));
+  && sim.text.includes('column means') && sim.heatCells === 192, sim.text.slice(0, 120));
 await page.screenshot({ path: `${OUT}/14-simulation.png` });
 await page.evaluate(() => [...document.querySelectorAll('#simulation button')].find((b) => b.textContent === 'Save results to experiment')?.click());
 await settle(1200);
@@ -1016,13 +1024,13 @@ const failBtn = await P(() => document.querySelector('#simulation .sim-failures-
 // An unreadable time is refused before anything runs.
 const runsBefore = await P(async () => (await (await fetch('/api/runs')).json()).length);
 await P(() => { const el = document.querySelector('#simulation .fe-row [name="at_s"]'); el.value = 'soon'; });
-await P(() => [...document.querySelectorAll('#simulation button')].find((b) => b.textContent === 'Start').click());
+await P(() => [...document.querySelectorAll('#simulation button')].find((b) => /Start/.test(b.textContent)).click());
 await settle(500);
 const refusedTime = await P(async () => ({ toast: [...document.querySelectorAll('#toasts .toast.error')].map((t) => t.textContent).join(' | '),
   runs: (await (await fetch('/api/runs')).json()).length }));
 check('the failure editor refuses an unreadable time', refusedTime.toast.includes('Not a time') && refusedTime.runs === runsBefore, JSON.stringify(refusedTime));
 await P(() => { const el = document.querySelector('#simulation .fe-row [name="at_s"]'); el.value = '11:40'; });
-await P(() => [...document.querySelectorAll('#simulation button')].find((b) => b.textContent === 'Start').click());
+await P(() => [...document.querySelectorAll('#simulation button')].find((b) => /Start/.test(b.textContent)).click());
 await page.waitForFunction(() => window.labsim.simulation.run?.status && window.labsim.simulation.run.status !== 'running' && window.labsim.player.latest.status === 'completed', { timeout: 90000 });
 await settle(500);
 const failRun = await P(() => {
@@ -1056,7 +1064,7 @@ const pbFail = await P(() => ({
 }));
 check('playback shows the downtime, the failed attempt and the failure events', pbFail.down === 1 && pbFail.retried >= 2
   && pbFail.markers.includes('instrument-failed') && pbFail.markers.includes('recovery') && pbFail.header.includes('1 injected'), JSON.stringify({ ...pbFail, markers: pbFail.markers.slice(0, 80) }));
-check('while it is down the instrument is red in 3D and marked down', pbFail.label.includes('down (lost power)') && pbFail.edge === 0xff4d4f && pbFail.inst.includes('DOWN: lost power'),
+check('while it is down the instrument is red in 3D and marked down', pbFail.label.includes('down (lost power)') && pbFail.edge === 0xc62828 && pbFail.inst.includes('DOWN: lost power'),
   JSON.stringify({ label: pbFail.label, edge: pbFail.edge, inst: pbFail.inst }));
 await page.screenshot({ path: `${OUT}/24-failures-playback.png` });
 await P(() => [...document.querySelectorAll('.pb-banner button')].find((b) => b.textContent === 'Exit playback').click());
@@ -1137,12 +1145,229 @@ await settle(500);
 const fit = await P(() => {
   const buttons = [...document.querySelectorAll('.topbar button, .topbar select, .topbar label')].filter((b) => b.offsetParent);
   const right = Math.max(...buttons.map((b) => b.getBoundingClientRect().right));
-  return { right, width: window.innerWidth, scroll: document.querySelector('.topbar').scrollWidth <= document.querySelector('.topbar').clientWidth,
+  const bar = document.querySelector('.topbar');
+  return { right, width: window.innerWidth, scroll: bar.scrollWidth <= bar.clientWidth, over: bar.scrollWidth - bar.clientWidth,
+    groups: [...bar.children].filter((g) => g.offsetParent).map((g) => `${g.className || g.id}:${Math.round(g.getBoundingClientRect().width)}`),
     bottom: Math.round(document.querySelector('.panel.bottom').getBoundingClientRect().height) };
 });
 check('at 1366x768 the whole toolbar is visible and the bottom panel gets room', fit.right <= fit.width && fit.scroll && fit.bottom >= 200, JSON.stringify(fit));
 await page.screenshot({ path: `${OUT}/27-laptop.png` });
 await page.setViewport({ width: 1600, height: 950 });
+
+// Experiment mode: Protocol → Schedule → Run on full pages, reusing the same views.
+check('the workspace opens in the Experiment mode on a runnable experiment, its lab in the 3D stage',
+  firstMode.body.includes('mode-experiment') && firstMode.step === 'design' && firstMode.stageHasViewport && /Absorbance/.test(firstMode.experiment || ''), JSON.stringify(firstMode));
+await page.click('#mode-experiment');
+await settle(500);
+await P(() => {
+  const sel = document.querySelector('#xp-select');
+  sel.value = [...sel.options].find((o) => o.textContent.startsWith('Absorbance standard curve (simple_experiment)')).value;
+  sel.dispatchEvent(new Event('change'));
+});
+await waitFor(() => window.labsim.experiments.experiment?.name.startsWith('Absorbance standard curve (simple'));
+await page.click('.xp-step-btn[data-step="protocol"]');
+await settle(500);
+const xpProtocol = await P(() => {
+  const x = window.labsim.experiments.experiment;
+  const rows = [...document.querySelectorAll('.xp-protocol .xp-step')];
+  rows[2].click();
+  return { rows: rows.length, ops: x.operations.length, groups: [...document.querySelectorAll('.xp-group-head strong')].map((g) => g.textContent),
+    selected: window.labsim.experiments.selectedOp, side: document.querySelector('.xp-side #experiment')?.textContent || '',
+    labBody: document.body.classList.contains('mode-lab'), panels: [...document.querySelectorAll('body > .panel')].filter((el) => el.offsetParent).length };
+});
+await settle(300);
+const sideTitle = await P(() => document.querySelector('.xp-side .panel-title')?.textContent || '');
+check('Protocol: every step listed by plate, a click shows its details beside the list',
+  xpProtocol.rows === xpProtocol.ops && xpProtocol.groups.includes('Plate P1') && xpProtocol.groups.some((g) => g.startsWith('Shared steps'))
+  && xpProtocol.selected && sideTitle.length > 0 && !xpProtocol.labBody && xpProtocol.panels === 0, JSON.stringify({ ...xpProtocol, side: undefined, sideTitle }));
+await page.screenshot({ path: `${OUT}/28-xp-protocol.png` });
+const viewOnly = await P(() => {
+  const { editor, viewport } = window.labsim;
+  const before = editor.lab.instruments.length;
+  editor.select([editor.lab.instruments[0].id]);
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }));
+  const out = { viewOnly: viewport.viewOnly, gizmo: !!viewport.gizmo.object, before, after: editor.lab.instruments.length, dirty: editor.dirty };
+  editor.select([]);
+  return out;
+});
+check('the lab is shown but never edited in the Experiment mode', viewOnly.viewOnly && !viewOnly.gizmo && viewOnly.before === viewOnly.after && !viewOnly.dirty, JSON.stringify(viewOnly));
+
+await page.click('.xp-step-btn[data-step="schedule"]');
+await settle(800);
+const xpSchedule = await P(() => ({ chips: document.querySelector('.xp-schedule .xp-chips')?.textContent || '',
+  gantt: !!document.querySelector('.xp-plans-host #schedule svg.gantt'), visible: !document.querySelector('.xp-schedule').hidden }));
+check('Schedule: the chosen plan in numbers and its Gantt chart', xpSchedule.visible && xpSchedule.gantt && xpSchedule.chips.includes('Total time') && xpSchedule.chips.includes('22:'), JSON.stringify(xpSchedule));
+await page.screenshot({ path: `${OUT}/29-xp-schedule.png` });
+
+await page.click('.xp-step-btn[data-step="run"]');
+await settle(600);
+const ready = await P(() => ({ card: document.querySelector('.xp-run-side')?.textContent || '', planned: !!document.querySelector('.xp-run-bottom svg.gantt'),
+  stage: !!document.querySelector('.xp-stage #viewport canvas') }));
+check('Run: before starting, the plan and what the run will do', ready.card.includes('Ready to run') && ready.planned && ready.stage, ready.card.slice(0, 100));
+await P(() => { const sel = document.querySelectorAll('.xp-run-top .sim-controls select')[1]; sel.value = '100'; sel.dispatchEvent(new Event('change')); });
+await P(() => document.querySelector('.xp-run-top .sim-start').click());
+await waitFor(() => document.querySelector('.xp-run-side .sim-inst.tile.busy .now-step'), 20000);
+const live = await P(() => ({ board: document.querySelector('.xp-run-side .board')?.textContent || '', nav: document.querySelector('.xp-step-btn[data-step="run"]').textContent,
+  plates: window.labsim.viewport.simLabware?.size || 0, tiles: document.querySelectorAll('.xp-run-side .sim-inst.tile').length,
+  tabs: [...document.querySelectorAll('.run-tab')].map((b) => b.dataset.tab) }));
+check('Run: live, a tile per instrument with the step it is running, plates in 3D, the step state in the header',
+  live.board.includes('Instruments') && live.board.includes('Working') && live.tiles >= 3 && /running/.test(live.nav) && live.plates > 0
+  && ['schedule', 'plates', 'events', 'results', 'runs'].every((t) => live.tabs.includes(t)), JSON.stringify(live).slice(0, 240));
+await page.screenshot({ path: `${OUT}/30-xp-run-live.png` });
+await P(() => document.querySelector('.run-tab[data-tab="plates"]').click());
+await settle(300);
+const platesTab = await P(() => [...document.querySelectorAll('.run-tab-body .plate-row')].map((r) => ({ plate: r.dataset.plate, status: r.querySelector('.chip')?.textContent, text: r.textContent })));
+check('Run: the Plates tab tracks every plate (status, location, progress, next step)', platesTab.length === 2 && platesTab.every((r) => r.status && /\d\/7/.test(r.text)), JSON.stringify(platesTab).slice(0, 240));
+await P(() => document.querySelector('.run-tab[data-tab="events"]').click());
+await settle(300);
+const eventsTab = await P(() => [...document.querySelectorAll('.run-tab-body .event-row')].map((r) => r.textContent));
+check('Run: the Events tab reads in plain words', eventsTab.length > 2 && eventsTab.some((t) => t.includes('Add buffer — started on STARlet')) && eventsTab.some((t) => t.includes('Run started')), eventsTab.slice(-3).join(' | '));
+await P(() => window.labsim.simulation.control('speed', null));
+await page.waitForFunction(() => window.labsim.player.latest.status === 'completed' && window.labsim.simulation.run?.status === 'completed', { timeout: 60000 });
+await settle(600);
+const done = await P(() => ({ heat: document.querySelectorAll('.xp-run-bottom .res-card .heat-cell').length, nav: document.querySelector('.xp-step-btn[data-step="run"]').textContent,
+  status: document.querySelector('.xp-run-top .sim-status')?.textContent || '', tab: document.querySelector('.run-tab.active')?.dataset.tab,
+  head: document.querySelector('.res-head')?.textContent || '', curves: document.querySelectorAll('.res-card svg.curve').length,
+  fit: document.querySelector('.res-fit')?.textContent || '', conditions: [...(document.querySelectorAll('.res-card')[0]?.querySelectorAll('.res-table tbody tr') || [])].map((r) => r.cells[0].textContent) }));
+check('Run: finished, it opens on the results: outcome, plate data, conditions and a standard curve',
+  done.tab === 'results' && done.heat === 192 && done.nav.includes('completed') && done.status.includes('finished in') && done.head.includes('Completed')
+  && done.curves === 2 && /R² = 0\.99/.test(done.fit) && ['dye 0 µM', 'dye 10 µM', 'dye 20 µM', 'dye 40 µM'].every((c) => done.conditions.includes(c)), JSON.stringify(done).slice(0, 400));
+const csv = await P(async () => {
+  const m = await import('/static/js/results.js');
+  const p = window.labsim.player;
+  const lines = m.readsCsv(p.latest.measurements, window.labsim.simulation.experiment(), { run: 'r' }, p.events).trim().split('\n');
+  return { n: lines.length, head: lines[0], row: lines[2] };
+});
+check('Run: the data downloads as CSV, one row per well with its condition and read time', csv.n === 193 && csv.head.includes('concentration_um') && /,assay1,\d+,absorbance,450,.*,A2,A,2,dye 10 µM,dye,10,/.test(csv.row), JSON.stringify(csv));
+await P(() => document.querySelector('.run-tabs')?.scrollIntoView());
+await settle(300);
+await page.screenshot({ path: `${OUT}/31-xp-run-results.png` });
+await P(() => document.querySelector('.res-nav .seg[data-section="plates"]').click());
+await settle(300);
+const history = await P(() => [...document.querySelectorAll('.res-history .res-block')].map((b) => b.querySelectorAll('tbody tr').length));
+check('Run: each plate\'s history lists its steps', history.length === 2 && history.every((n) => n === 7), JSON.stringify(history));
+await P(() => document.querySelector('.res-nav .seg[data-section="summary"]').click());
+await settle(200);
+const utilRows = await P(() => document.querySelectorAll('.res-summary .util-row').length);
+check('Run: the summary shows instrument use and plate waiting', utilRows >= 5, String(utilRows));
+
+await P(() => {
+  const sel = document.querySelector('#xp-select');
+  sel.value = [...sel.options].find((o) => o.textContent.startsWith('Fluorescence')).value;
+  sel.dispatchEvent(new Event('change'));
+});
+await waitFor(() => window.labsim.experiments.experiment?.name.startsWith('Fluorescence'));
+await settle(500);
+const blocked = await P(() => ({ disabled: document.querySelector('.xp-run-top .sim-start')?.disabled, why: document.querySelector('.xp-run-top .sim-blocked')?.textContent || '',
+  labShown: window.labsim.editor.lab.id === window.labsim.experiments.experiment.lab_id }));
+check('an experiment with validation errors cannot be started; its own lab is shown', blocked.disabled && blocked.why.includes('validation error') && blocked.labShown, JSON.stringify(blocked));
+
+// Design: describe an experiment broadly, the assistant drafts it (protocol, new lab, planned
+// time), a revision replaces the draft, Build & run creates and simulates it, and a change
+// proposed afterwards is applied and re-run.
+await page.click('.xp-step-btn[data-step="design"]');
+await settle(500);
+const designStart = await P(() => ({ visible: !document.querySelector('.xp-design').hidden, examples: document.querySelectorAll('.design-example').length,
+  enabled: !document.querySelector('.design-input').disabled, turns: document.querySelectorAll('.design-turn').length }));
+check('Design: a conversation page with example requests', designStart.visible && designStart.examples === 3 && designStart.enabled, JSON.stringify(designStart));
+const sendDesign = async (text) => {
+  const before = await P(() => document.querySelectorAll('.design-turn').length);
+  await page.click('.design-input');
+  await page.keyboard.type(text);
+  await page.click('.design-send');
+  await waitFor((n) => document.querySelectorAll('.design-turn').length > n && !window.labsim.design.busy, 20000, before);
+  await settle(300);
+};
+await P(() => window.labsim.design.newConversation());
+await sendDesign('Run a dye curve on one plate, washed in a plate washer before the read');
+const draft = await P(() => {
+  const card = document.querySelector('.design-turn:last-child .design-card');
+  return { text: card?.textContent || '', run: !card?.querySelector('.design-build-run')?.disabled, questions: !!card?.querySelector('.design-questions'),
+    labs: window.labsim.editor.lab.name };
+});
+check('the assistant drafts the whole experiment: steps, a new lab with the washer, the planned time',
+  draft.text.includes('protocol written by the assistant') && draft.text.includes('new lab') && draft.text.includes('Wash and read cell')
+  && /Planned time\d+:\d\d/.test(draft.text) && draft.text.includes('Chosen by the assistant') && draft.questions && draft.run, JSON.stringify(draft).slice(0, 400));
+await page.screenshot({ path: `${OUT}/40-design-draft.png` });
+await sendDesign('Read at 600 nm instead');
+const revised = await P(() => [...document.querySelectorAll('.design-turn')].map((t) => t.className.replace('design-turn ', '')));
+check('a revised draft replaces the one before', revised.length === 2 && revised[0] === 'superseded' && revised[1] === 'pending', JSON.stringify(revised));
+await page.click('.design-turn:last-child .design-build-run');
+await waitFor(() => window.labsim.xp.step === 'run' && window.labsim.player.run && window.labsim.experiments.experiment?.name.includes('600 nm'), 20000);
+const built = await P(() => ({ lab: window.labsim.editor.lab.name, schedule: !!window.labsim.experiments.experiment.schedule,
+  version: window.labsim.experiments.experiment.version, live: window.labsim.player.live, step: window.labsim.xp.step }));
+check('Build & run creates the lab and the experiment, stores the schedule and starts the simulation',
+  built.lab === 'Wash and read cell' && built.schedule && built.version === 2 && built.step === 'run', JSON.stringify(built));
+await waitFor(() => !window.labsim.player.live && window.labsim.player.latest.status === 'completed', 60000);
+await settle(800);
+await P(() => [...document.querySelectorAll('.res-nav .seg')].find((b) => b.textContent.startsWith('Plate data'))?.click());
+await settle(300);
+const builtDone = await P(() => ({ heat: document.querySelectorAll('.xp-run-bottom .res-card .heat-cell').length,
+  read: document.querySelector('.xp-run-bottom .res-card-head')?.textContent || '' }));
+check('the designed experiment runs to the end and its plate read is in the results', builtDone.heat === 96 && builtDone.read.includes('600 nm'), JSON.stringify(builtDone));
+await page.screenshot({ path: `${OUT}/41-design-run.png` });
+await page.click('.xp-step-btn[data-step="design"]');
+await settle(500);
+const runLine = await P(() => document.querySelector('.design-run')?.textContent || '');
+check('the conversation shows the finished simulation', runLine.includes('completed') && runLine.includes('1 plate read'), runLine);
+const firstRun = await P(() => window.labsim.player.run.id);
+await sendDesign('Use a shorter incubation');
+const change = await P(() => ({ text: document.querySelector('.design-turn:last-child .design-card')?.textContent || '',
+  about: document.querySelector('.design-context')?.textContent || '' }));
+check('a change is proposed on the experiment with its effect on the planned time',
+  /Planned time \d+:\d\d → \d+:\d\d \(−3:00\)/.test(change.text) && change.about.includes('600 nm'), JSON.stringify(change));
+await page.click('.design-turn:last-child .design-apply-run');
+await waitFor((id) => window.labsim.xp.step === 'run' && window.labsim.player.run && window.labsim.player.run.id !== id, 20000, firstRun);
+const rerun = await P(() => ({ version: window.labsim.experiments.experiment.version, duration: window.labsim.experiments.operation('p1_incubate')?.parameters.duration_s }));
+check('Apply & re-run makes a new version and simulates it', rerun.version === 4 && rerun.duration === 120, JSON.stringify(rerun));
+await waitFor(() => !window.labsim.player.live, 60000);
+await page.click('.xp-step-btn[data-step="design"]');
+await settle(400);
+await page.screenshot({ path: `${OUT}/42-design-iterate.png` });
+
+await page.click('#mode-lab');
+await settle(500);
+const back = await P(() => ({ sim: document.querySelector('#simulation').parentElement.classList.contains('bottom'),
+  viewport: document.querySelector('#viewport').parentElement === document.body, experiment: document.querySelector('#experiment').parentElement.classList.contains('right'),
+  visibleBottom: [...document.querySelectorAll('.panel.bottom .tab-body')].filter((el) => !el.hidden).length, xpHidden: document.querySelector('#xp').hidden }));
+check('back in the Lab layout mode every view is where it was', back.sim && back.viewport && back.experiment && back.visibleBottom === 1 && back.xpHidden, JSON.stringify(back));
+
+// Dark theme: the header button switches it, the 3D scene and the open heat maps follow, and the
+// choice survives a reload.
+await P(async () => { // a heat map to watch
+  const { plateGrid } = await import('/static/js/results.js');
+  const probe = plateGrid({ labware: 'probe', values: [[0, 1, 2]] }).grid;
+  probe.id = 'theme-probe';
+  probe.style.cssText += ';position:fixed;left:0;bottom:0;width:60px;visibility:hidden';
+  document.body.append(probe);
+});
+const themeState = () => P(() => {
+  const cell = document.querySelectorAll('#theme-probe .heat-cell')[1];
+  const rgb = (el) => getComputedStyle(el).backgroundColor;
+  return { theme: document.documentElement.dataset.theme, stored: localStorage.getItem('labsim.theme'),
+    body: rgb(document.body), scene: window.labsim.viewport.scene.background.getHex(),
+    cell: cell ? rgb(cell) : null, button: document.querySelector('#theme-toggle').title };
+});
+const light = await themeState();
+await page.click('#theme-toggle');
+await settle(300);
+const dark = await themeState();
+check('the theme button switches to the dark theme, 3D scene included', light.theme === 'light' && dark.theme === 'dark' && dark.stored === 'dark'
+  && dark.body === 'rgb(22, 24, 27)' && dark.scene === 0x1b1e22 && dark.button.includes('light'), JSON.stringify({ light, dark }));
+check('open heat maps follow the theme without being rebuilt', light.cell && dark.cell && light.cell !== dark.cell, JSON.stringify([light.cell, dark.cell]));
+await page.screenshot({ path: path.join(OUT, 'dark-lab.png') });
+await page.reload({ waitUntil: 'networkidle0' });
+await page.waitForSelector('body.ready', { timeout: 15000 });
+await settle(500);
+const darkReload = await P(() => ({ theme: document.documentElement.dataset.theme, scene: window.labsim.viewport.scene.background.getHex(),
+  fits: document.querySelector('.topbar').scrollWidth <= document.querySelector('.topbar').clientWidth,
+  button: document.querySelector('#theme-toggle').getBoundingClientRect().right <= window.innerWidth }));
+check('the dark theme is remembered after a reload and the toolbar still fits', darkReload.theme === 'dark' && darkReload.scene === 0x1b1e22 && darkReload.fits && darkReload.button, JSON.stringify(darkReload));
+await page.screenshot({ path: path.join(OUT, 'dark-experiment.png') });
+await page.click('#theme-toggle');
+await settle(200);
+const back2 = await themeState();
+check('switching back gives the light theme', back2.theme === 'light' && back2.stored === 'light' && back2.scene === 0xeceff2, JSON.stringify(back2));
 
 check('no browser errors', errors.length === 0, errors.join(' | '));
 await browser.close();
